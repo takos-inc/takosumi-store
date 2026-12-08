@@ -211,4 +211,16 @@ describe("install-link", () => {
     )!;
     expect(prefill.name!.length).toBe(96);
   });
+
+  test("rejects non-http(s) Takosumi origins in buildInstallUrl", () => {
+    for (const bad of [
+      "javascript:alert(1)?",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox(1)",
+      "file:///etc/passwd",
+      "://corrupt",
+    ]) {
+      expect(() => buildInstallUrl(bad, listing)).toThrow(TypeError);
+    }
+  });
 });

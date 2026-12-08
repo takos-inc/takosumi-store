@@ -20,14 +20,11 @@ import {
 import { homeBase } from "../lib/servers.ts";
 import { renderMarkdown } from "../lib/markdown.ts";
 import { setPageTitle } from "../lib/nav-history.ts";
+import { safeRepoUrl } from "../lib/takos-origin.ts";
 import { BackLink } from "../components/BackLink.tsx";
 import { IconTile } from "../components/IconTile.tsx";
 import { InstallPanel } from "../components/InstallPanel.tsx";
 import { EmptyState, ErrorState } from "../components/states.tsx";
-
-function repoUrl(git: string): string {
-  return git.replace(/\.git$/i, "");
-}
 
 function formatDate(iso: string | undefined, loc: Locale): string {
   if (!iso) return "";
@@ -307,8 +304,18 @@ export const AppDetailPage: Component = () => {
                     <span class="detail-id-sep">/</span>
                     {l().slug}
                   </p>
-                  <Show when={(l().tags ?? []).length > 0}>
+                  <Show
+                    when={
+                      l().badges?.includes("in_development") ||
+                      (l().tags ?? []).length > 0
+                    }
+                  >
                     <div class="detail-chips">
+                      <Show when={l().badges?.includes("in_development")}>
+                        <span class="chip chip-dev">
+                          {t("inDevelopment", locale())}
+                        </span>
+                      </Show>
                       <For each={l().tags ?? []}>
                         {(tg) => (
                           <A
@@ -421,14 +428,18 @@ export const AppDetailPage: Component = () => {
                     )}
                   </Show>
                 </dl>
-                <a
-                  class="linklike detail-repo-link"
-                  href={repoUrl(l().source.git)}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
-                  {t("openRepo", locale())} ↗
-                </a>
+                <Show when={safeRepoUrl(l().source.git)}>
+                  {(href) => (
+                    <a
+                      class="linklike detail-repo-link"
+                      href={href()}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                    >
+                      {t("openRepo", locale())} ↗
+                    </a>
+                  )}
+                </Show>
               </section>
 
               <Show when={seenOn().length > 1}>

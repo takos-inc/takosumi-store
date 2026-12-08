@@ -153,4 +153,63 @@ describe("TCS 2.0 read API", () => {
     const listing = await res.json();
     expect(listing.source.path).toBe("deploy/takoform");
   });
+
+  test("in_development listings are omitted by default and surfaced only with ?include=in_development", async () => {
+    await db
+      .update(listings)
+      .set({ status: "in_development" })
+      .where(eq(listings.id, "takos/takos-computer"));
+    await db
+      .update(listings)
+      .set({ status: "hidden" })
+      .where(eq(listings.id, "takos/takos-office"));
+
+    // Default v2 list, v2 detail, v2 facets, and v1 read exclude both in_development and hidden.
+    const defaultList = await (await get("/tcs/v2/listings?limit=100")).json();
+    const defaultIds = defaultList.items.map((item: { id: string }) => item.id);
+    expect(defaultIds).not.toContain("takos/takos-computer");
+    expect(defaultIds).not.toContain("takos/takos-office");
+    expect((await get("/tcs/v2/listings/takos/takos-computer")).status).toBe(
+      404,
+    );
+    expect((await get("/tcs/v1/listings/takos/takos-computer")).status).toBe(
+      404,
+    );
+    const serverInfo = await (await get("/tcs/v2/server-info")).json();
+    expect(serverInfo.listings.count).toBe(defaultIds.length);
+
+    // ?include=in_development surfaces in_development rows with projected badge + badges, never hidden rows.
+    const withDev = await get(
+      "/tcs/v2/listings?limit=100&include=in_development",
+    );
+    expect(withDev.status).toBe(200);
+    const withDevPage = await withDev.json();
+    const devItem = withDevPage.items.find(
+      (item: { id: string }) => item.id === "takos/takos-computer",
+    );
+    expect(devItem).toBeDefined();
+    expect(devItem.badges).toContain("in_development");
+    expect(devItem.badge).toEqual({ ja: "開発中", en: "In development" });
+    expect(
+      withDevPage.items.some(
+        (item: { id: string }) => item.id === "takos/takos-office",
+      ),
+    ).toBe(false);
+
+    // Detail lookup with ?include=in_development returns the in_development row, never hidden.
+    const devDetail = await get(
+      "/tcs/v2/listings/takos/takos-computer?include=in_development",
+    );
+    expect(devDetail.status).toBe(200);
+    expect((await devDetail.json()).badges).toContain("in_development");
+    expect(
+      (await get("/tcs/v2/listings/takos/takos-office?include=in_development"))
+        .status,
+    ).toBe(404);
+
+    // Unsupported include values are rejected cleanly.
+    const badInclude = await get("/tcs/v2/listings?include=hidden");
+    expect(badInclude.status).toBe(400);
+    expect((await badInclude.json()).error.code).toBe("invalid_argument");
+  });
 });

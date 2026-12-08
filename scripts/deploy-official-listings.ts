@@ -17,13 +17,17 @@ import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { getTableColumns } from "drizzle-orm";
 import { listings } from "../src/backend/db/schema.ts";
-import { officialListingToInsert } from "./official-listing-source.ts";
+import {
+  officialListingToInsert,
+  type OfficialListing,
+} from "./official-listing-source.ts";
 import type { Listing } from "../spec/listing.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const surface = "takosumi-store-official-listings";
 const publicOrigin = "https://store.takosumi.com";
 const currentIds = [
+  "tako/edge-starter",
   "tako/yurucommu",
   "tako/takos-storage",
   "tako/takos-git",
@@ -190,7 +194,7 @@ function sqlColumn(field: string): string {
   return sqlIdentifier(column.name);
 }
 
-const protectedFields = new Set([
+const alwaysProtectedFields = new Set([
   "id",
   "createdAt",
   "publisherId",
@@ -198,11 +202,21 @@ const protectedFields = new Set([
   "publisherDisplayName",
   "iconUrl",
   "badges",
-  "status",
 ]);
 
+function isProtectedField(
+  field: string,
+  before: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  if (alwaysProtectedFields.has(field)) return true;
+  // Moderator-hidden rows stay hidden; official availability updates only
+  // transition between visible and in_development.
+  if (field === "status" && before?.status === "hidden") return true;
+  return false;
+}
+
 export function casMutationSql(input: {
-  readonly desired: readonly Listing[];
+  readonly desired: readonly OfficialListing[];
   readonly before: readonly Record<string, unknown>[];
 }): string {
   const beforeById = new Map(
@@ -232,7 +246,7 @@ export function casMutationSql(input: {
       );
       continue;
     }
-    const mutable = fields.filter((field) => !protectedFields.has(field));
+    const mutable = fields.filter((field) => !isProtectedField(field, before));
     const mutableColumns = mutable.map(sqlColumn);
     out.push(
       `UPDATE listings SET ${mutable
@@ -248,7 +262,7 @@ export function casMutationSql(input: {
 }
 
 export function rollbackSql(input: {
-  readonly desired: readonly Listing[];
+  readonly desired: readonly OfficialListing[];
   readonly before: readonly Record<string, unknown>[];
 }): string {
   const beforeById = new Map(
@@ -272,7 +286,9 @@ export function rollbackSql(input: {
       );
       continue;
     }
-    const mutableFields = fields.filter((field) => !protectedFields.has(field));
+    const mutableFields = fields.filter(
+      (field) => !isProtectedField(field, before),
+    );
     const mutableColumns = mutableFields.map(sqlColumn);
     const desiredByColumn = Object.fromEntries(
       mutableFields.map((field, index) => [
@@ -479,9 +495,12 @@ async function main(): Promise<void> {
   const insertCount = (sqlA.match(/\bINSERT INTO listings\b/gu) ?? []).length;
   if (
     insertCount !== currentIds.length ||
+    !sqlA.includes("'tako/edge-starter'") ||
+    !sqlA.includes("'examples/edge-starter'") ||
     !sqlA.includes("'tako/yurucommu'") ||
-    !sqlA.includes("'deploy/takoform'") ||
-    !sqlA.includes("'takoform'")
+    !sqlA.includes("'deploy/takoform-edge-v1'") ||
+    !sqlA.includes("'edge'") ||
+    !sqlA.includes("'in_development'")
   ) {
     die("official listing SQL does not contain the exact reviewed catalog");
   }
@@ -519,7 +538,7 @@ async function main(): Promise<void> {
   ) {
     die("official listing expectation set is incomplete");
   }
-  const desiredListings = expected as Listing[];
+  const desiredListings = expected as OfficialListing[];
 
   const listed = parseWranglerJson(
     run("bunx", ["wrangler", "d1", "list", "--json", "--config", configPath]),
@@ -755,7 +774,7 @@ async function main(): Promise<void> {
       for (const [field, value] of Object.entries(desiredRow)) {
         const column = sqlColumn(field);
         const expectedValue =
-          before && protectedFields.has(field) ? before[column] : value;
+          before && isProtectedField(field, before) ? before[column] : value;
         if (after[column] !== expectedValue) {
           throw new Error(`${listing.id} database field ${column} drifted`);
         }

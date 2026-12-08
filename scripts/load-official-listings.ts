@@ -36,6 +36,8 @@ import {
   officialListingMetadataOverrides,
   officialListingSource,
   officialListingToInsert,
+  type OfficialAvailability,
+  type OfficialListing,
 } from "./official-listing-source.ts";
 
 const t = (ja: string, en: string): LocalizedText => ({ ja, en });
@@ -63,19 +65,42 @@ interface OfficialSource {
   readonly slug: string;
   readonly git: string;
   readonly path: string;
+  readonly availability: OfficialAvailability;
   readonly display: ListingDisplay;
 }
 
 const OFFICIAL_SOURCES: readonly OfficialSource[] = [
   {
     scope: "tako",
+    slug: "edge-starter",
+    git: "https://github.com/takos-inc/takosumi-store.git",
+    path: "examples/edge-starter",
+    availability: "visible",
+    display: {
+      kind: "worker",
+      surface: "example",
+      provider: "edge",
+      category: "starter",
+      tags: ["starter", "edge", "worker"],
+      suggestedName: "edge-starter",
+      name: t("Edge Counter（スターター）", "Edge Counter (Starter)"),
+      description: t(
+        "Takoserver の無料枠ですぐ試せる、KV カウンター付きの最小 Edge アプリです。",
+        "A minimal portable Edge Worker with a persistent KV counter — ready to try on Takoserver's free tier.",
+      ),
+      badge: t("すぐ試せる", "Quick start"),
+    },
+  },
+  {
+    scope: "tako",
     slug: "yurucommu",
-    git: "https://github.com/tako0614/yurucommu.git",
-    path: "deploy/takoform",
+    git: "https://github.com/takos-inc/yurucommu.git",
+    path: "deploy/takoform-edge-v1",
+    availability: "visible",
     display: {
       kind: "worker",
       surface: "service",
-      provider: "takoform",
+      provider: "edge",
       category: "social",
       tags: ["social", "activitypub", "community"],
       suggestedName: "yurucommu",
@@ -90,8 +115,9 @@ const OFFICIAL_SOURCES: readonly OfficialSource[] = [
   {
     scope: "tako",
     slug: "takos-storage",
-    git: "https://github.com/tako0614/takos-storage.git",
+    git: "https://github.com/takos-inc/takos-storage.git",
     path: ".",
+    availability: "in_development",
     display: {
       kind: "storage",
       surface: "service",
@@ -104,14 +130,15 @@ const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "HTTP API で使えるオブジェクトストレージサービスをホストします。",
         "Host an object storage service with an HTTP API.",
       ),
-      badge: t("追加候補", "Installable"),
+      badge: t("開発中", "In development"),
     },
   },
   {
     scope: "tako",
     slug: "takos-git",
-    git: "https://github.com/tako0614/takos-git.git",
+    git: "https://github.com/takos-inc/takos-git.git",
     path: ".",
+    availability: "in_development",
     display: {
       kind: "storage",
       surface: "service",
@@ -124,16 +151,17 @@ const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "Git Smart HTTP で使えるリポジトリサービスをホストします。",
         "Host a repository service over Git Smart HTTP.",
       ),
-      badge: t("追加候補", "Installable"),
+      badge: t("開発中", "In development"),
     },
   },
   {
     scope: "tako",
     slug: "takos",
-    git: "https://github.com/tako0614/takos.git",
+    git: "https://github.com/takos-inc/takos.git",
     // The reviewed module is the Cloudflare adapter root; `deploy/opentofu`
     // itself holds no OpenTofu files, so it is not an installable module.
     path: "deploy/opentofu/cloudflare",
+    availability: "in_development",
     display: {
       kind: "worker",
       surface: "service",
@@ -146,14 +174,15 @@ const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "AI ワークスペースを自分の環境にホストします。",
         "Host the Takos AI workspace in your own environment.",
       ),
-      badge: t("追加候補", "Installable"),
+      badge: t("開発中", "In development"),
     },
   },
   {
     scope: "tako",
     slug: "takos-office",
-    git: "https://github.com/tako0614/takos-office.git",
+    git: "https://github.com/takos-inc/takos-office.git",
     path: ".",
+    availability: "in_development",
     display: {
       kind: "worker",
       surface: "service",
@@ -166,14 +195,15 @@ const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ドキュメント・スライド・シートを 1 つの worker に統合した office suite。",
         "Documents, slides, and spreadsheets in one self-hostable worker.",
       ),
-      badge: t("追加候補", "Installable"),
+      badge: t("開発中", "In development"),
     },
   },
   {
     scope: "tako",
     slug: "takos-computer",
-    git: "https://github.com/tako0614/takos-computer.git",
+    git: "https://github.com/takos-inc/takos-computer.git",
     path: ".",
+    availability: "in_development",
     display: {
       kind: "worker",
       surface: "service",
@@ -186,7 +216,7 @@ const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "AI エージェント向けのコンテナ化サンドボックス実行環境。",
         "A containerized sandbox execution environment for AI agents.",
       ),
-      badge: t("追加候補", "Installable"),
+      badge: t("開発中", "In development"),
     },
   },
 ];
@@ -343,7 +373,9 @@ async function officialIconUrl(
   });
 }
 
-async function officialListing(source: OfficialSource): Promise<Listing> {
+async function officialListing(
+  source: OfficialSource,
+): Promise<OfficialListing> {
   const meta = await repoMetadata(source);
   const overrides = officialListingMetadataOverrides(
     { git: source.git, path: source.path },
@@ -396,6 +428,7 @@ async function officialListing(source: OfficialSource): Promise<Listing> {
     description: display.description,
     badge: display.badge,
     ...(display.iconUrl ? { iconUrl: display.iconUrl } : {}),
+    availability: source.availability,
     publisher,
     createdAt: NOW,
     updatedAt: NOW,
@@ -439,14 +472,17 @@ for (const listing of official) {
     "publisherHandle",
     "publisherDisplayName",
     "badges",
-    "status",
     // A manifest-only release is deliberately credentialless and cannot
     // re-host icons. Keep the last validated public icon instead of erasing it.
     ...(listing.iconUrl ? [] : ["iconUrl"]),
   ]);
   const updates = fields
     .filter((f) => !preserve.has(f))
-    .map((f) => `${sqlColOf(f)}=excluded.${sqlColOf(f)}`);
+    .map((f) =>
+      f === "status"
+        ? `status=CASE WHEN listings.status = 'hidden' THEN 'hidden' ELSE excluded.status END`
+        : `${sqlColOf(f)}=excluded.${sqlColOf(f)}`,
+    );
   out.push(
     `INSERT INTO listings (${cols.join(", ")}) VALUES (${vals.join(", ")})\n` +
       `ON CONFLICT(id) DO UPDATE SET ${updates.join(", ")};`,

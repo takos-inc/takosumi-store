@@ -22,8 +22,12 @@ export function buildInstallUrl(
   listing: Listing | ListingV2,
   catalogPage?: URL,
 ): string {
-  const base = takosOrigin.replace(/\/+$/, "");
-  const url = new URL(`${base}/install`);
+  const base = takosOrigin.trim().replace(/\/+$/, "");
+  const parsedBase = new URL(base);
+  if (parsedBase.protocol !== "https:" && parsedBase.protocol !== "http:") {
+    throw new TypeError("takosOrigin must use https: or http:");
+  }
+  const url = new URL(`${parsedBase.origin}/install`);
   url.searchParams.set("git", listing.source.git);
   if ("path" in listing.source && listing.source.path) {
     url.searchParams.set("path", listing.source.path);

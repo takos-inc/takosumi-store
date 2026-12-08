@@ -10,8 +10,8 @@ type Dict = Record<Locale, string>;
 const S = {
   appName: { ja: "Takosumi Store", en: "Takosumi Store" },
   storeSubtitle: {
-    ja: "install できる Capsule を探す、分散型のアプリストア。",
-    en: "Browse installable Capsules across decentralized stores.",
+    ja: "すぐ追加できるアプリを探す、分散型のアプリストア。",
+    en: "Browse installable apps across decentralized stores.",
   },
   skipToContent: { ja: "本文へスキップ", en: "Skip to content" },
   primaryNav: { ja: "主なメニュー", en: "Primary navigation" },
@@ -46,8 +46,8 @@ const S = {
   },
   loading: { ja: "読み込み中…", en: "Loading…" },
   noResults: {
-    ja: "該当する Capsule がありません",
-    en: "No matching Capsules",
+    ja: "該当するアプリがありません",
+    en: "No matching apps",
   },
   noResultsHint: {
     ja: "検索語やタグを変えて探してみてください。",
@@ -74,18 +74,31 @@ const S = {
   // install
   install: { ja: "追加", en: "Add" },
   openInTakos: { ja: "追加画面で開く", en: "Open add flow" },
+  openInTakosumi: {
+    ja: "Takosumi（app.takosumi.com）で開く",
+    en: "Open in Takosumi (app.takosumi.com)",
+  },
   installHint: {
     ja: "Git URL を追加画面へ渡します。設定と実行は Takosumi 側で確認します。",
     en: "Passes the Git URL to the add flow. Takosumi handles configuration and execution confirmation.",
   },
   installTarget: { ja: "インストール先", en: "Target" },
   whereInstall: {
-    ja: "あなたの Takos の URL",
-    en: "Your Takos URL",
+    ja: "セルフホスト Takosumi の URL（任意）",
+    en: "Custom self-hosted Takosumi URL (optional)",
+  },
+  useDefaultTakosumi: {
+    ja: "標準の Takosumi に戻す",
+    en: "Use default Takosumi",
   },
   takosOriginPlaceholder: {
-    ja: "https://takos.example.com",
-    en: "https://takos.example.com",
+    ja: "https://takosumi.example.com",
+    en: "https://takosumi.example.com",
+  },
+  inDevelopment: { ja: "開発中", en: "In development" },
+  inDevelopmentHint: {
+    ja: "このアプリは現在開発中のため、ストアからのインストールは無効化されています。リポジトリで詳細を確認できます。",
+    en: "This app is currently in development, so installation from the store is disabled. You can inspect its progress in the repository.",
   },
   invalidOriginError: {
     ja: "https:// または http:// から始まる有効な URL を入力してください。",
@@ -290,8 +303,8 @@ const S = {
     en: "The URL may be wrong, or the page was moved or removed.",
   },
   listingNotFoundTitle: {
-    ja: "Capsule が見つかりません",
-    en: "Capsule not found",
+    ja: "アプリが見つかりません",
+    en: "App not found",
   },
   listingNotFoundHint: {
     ja: "非公開・削除されたか、URL が間違っている可能性があります。",
@@ -308,8 +321,8 @@ const S = {
   backToManage: { ja: "管理一覧へ戻る", en: "Back to Manage" },
   browseCatalog: { ja: "アプリ一覧へ", en: "Browse apps" },
   emptyCatalogTitle: {
-    ja: "まだ Capsule が公開されていません",
-    en: "No Capsules published yet",
+    ja: "まだアプリが公開されていません",
+    en: "No apps published yet",
   },
   emptyCatalogHint: {
     ja: "リポジトリが共有されると、ここに表示されます。",

@@ -27,15 +27,25 @@ export function officialListingSource(
   return { git: manifest.git, path: manifest.path };
 }
 
-/** Preserve the reviewed module path, including an explicit root dot, in the
- * Store row written by both official synchronization entrypoints. */
-export function officialListingToInsert(listing: Listing): ListingInsert {
+export type OfficialAvailability = "visible" | "in_development";
+
+export type OfficialListing = Listing & {
+  readonly availability?: OfficialAvailability;
+};
+
+/** Preserve the reviewed module path, including an explicit root dot, and
+ * curated availability status in the Store row written by both official
+ * synchronization entrypoints. */
+export function officialListingToInsert(
+  listing: OfficialListing,
+): ListingInsert {
   const row = listingToInsert(listing);
   const path = canonicalModulePath(listing.source.path ?? "");
   if (path === undefined) {
     throw new Error("official listing source path is not canonical");
   }
-  return { ...row, path };
+  const status = listing.availability ?? "visible";
+  return { ...row, path, status };
 }
 
 /**

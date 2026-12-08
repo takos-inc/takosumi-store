@@ -13,6 +13,7 @@ export type ListListingsV2Query = {
   readonly scope?: string;
   readonly sort?: "updated" | "created";
   readonly locale?: "ja" | "en";
+  readonly include?: "in_development";
 };
 export type ListingsPageV2 = Page<ListingV2>;
 

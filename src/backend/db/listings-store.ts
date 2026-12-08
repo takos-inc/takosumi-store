@@ -103,13 +103,26 @@ export function rowToListing(row: ListingRow): Listing {
  * the v2 default, so a row that reviews the root module emits the same source
  * tuple as a URL-only listing.
  */
+const IN_DEVELOPMENT_BADGE = {
+  ja: "開発中",
+  en: "In development",
+} as const;
+
+export type ListingStatus = "visible" | "in_development" | "hidden";
+
 export function rowToListingV2(row: ListingRow): ListingV2 {
   const git = canonicalGitUrl(row.gitIdentity || row.git);
   const path = canonicalModulePath(row.path);
   if (!git || path === undefined) {
     throw new Error("stored listing source is not canonicalizable");
   }
-  const badges = parseJsonArray<string>(row.badges);
+  const storedBadges = parseJsonArray<string>(row.badges);
+  const isInDevelopment = row.status === "in_development";
+  const badges = isInDevelopment
+    ? storedBadges.includes("in_development")
+      ? storedBadges
+      : [...storedBadges, "in_development"]
+    : storedBadges;
   return {
     id: row.id,
     scope: row.scope,
@@ -130,7 +143,9 @@ export function rowToListingV2(row: ListingRow): ListingV2 {
     suggestedName: row.suggestedName,
     name: { ja: row.nameJa, en: row.nameEn },
     description: { ja: row.descriptionJa, en: row.descriptionEn },
-    badge: { ja: row.badgeJa, en: row.badgeEn },
+    badge: isInDevelopment
+      ? IN_DEVELOPMENT_BADGE
+      : { ja: row.badgeJa, en: row.badgeEn },
     ...(row.iconUrl ? { iconUrl: row.iconUrl } : {}),
     ...(row.publisherHandle
       ? {
@@ -337,6 +352,13 @@ export async function queryListings(
 
 type QueryListingsV2Options = ListListingsV2Query;
 
+function v2StatusPredicate(include?: "in_development"): SQL {
+  if (include === "in_development") {
+    return inArray(listings.status, ["visible", "in_development"]);
+  }
+  return eq(listings.status, "visible");
+}
+
 /** v2 list query with indexed Git identity and keyset pagination. */
 export async function queryListingsV2(
   db: StoreDb,
@@ -345,7 +367,7 @@ export async function queryListingsV2(
   const sort = opts.sort ?? "updated";
   const locale = opts.locale ?? "en";
   const plan = buildSortPlan(sort, locale);
-  const conditions: (SQL | undefined)[] = [eq(listings.status, "visible")];
+  const conditions: (SQL | undefined)[] = [v2StatusPredicate(opts.include)];
   if (opts.category) conditions.push(eq(listings.category, opts.category));
   if (opts.scope) conditions.push(eq(listings.scope, opts.scope));
   let cursorError = false;
@@ -391,11 +413,12 @@ export async function queryListingsV2(
 export async function getListingByIdV2(
   db: StoreDb,
   id: string,
+  opts: { readonly include?: "in_development" } = {},
 ): Promise<ListingV2 | null> {
   const rows = (await db
     .select()
     .from(listings)
-    .where(and(eq(listings.id, id), eq(listings.status, "visible")))
+    .where(and(eq(listings.id, id), v2StatusPredicate(opts.include)))
     .limit(1)) as ListingRow[];
   const row = rows[0];
   return row ? rowToListingV2(row) : null;
@@ -405,8 +428,9 @@ export function getListingByScopeSlugV2(
   db: StoreDb,
   scope: string,
   slug: string,
+  opts: { readonly include?: "in_development" } = {},
 ): Promise<ListingV2 | null> {
-  return getListingByIdV2(db, `${scope}/${slug}`);
+  return getListingByIdV2(db, `${scope}/${slug}`, opts);
 }
 
 export async function getListingById(

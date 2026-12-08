@@ -1,0 +1,11 @@
+{
+  "entrypoint": "index.mjs",
+  "files": [
+    {
+      "path": "index.mjs",
+      "url": "https://store.takosumi.com/artifacts/edge-starter/v1.0.0/index.mjs",
+      "sha256": "903f4edba9a52114e71c400360ec91bfdcf938da7b3159aaa9feb6ce395cc10c",
+      "mediaType": "application/javascript+module"
+    }
+  ]
+}

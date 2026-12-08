@@ -120,6 +120,28 @@ describe("official listing deploy plan", () => {
     expect(sql).not.toContain("publisher_handle=");
   });
 
+  test("transitions non-hidden rows between visible and in_development under CAS and exact rollback", () => {
+    const visibleBefore = { ...before, status: "visible" };
+    const inDevDesired = {
+      ...listing,
+      availability: "in_development" as const,
+    };
+
+    const mutation = casMutationSql({
+      desired: [inDevDesired],
+      before: [visibleBefore],
+    });
+    expect(mutation).toContain("status='in_development'");
+    expect(mutation).toContain("status IS 'visible'");
+
+    const rollback = rollbackSql({
+      desired: [inDevDesired],
+      before: [visibleBefore],
+    });
+    expect(rollback).toContain("status='visible'");
+    expect(rollback).toContain("status IS 'in_development'");
+  });
+
   test("rollback restores only manifest-owned fields under an after-state CAS", () => {
     const sql = rollbackSql({ desired: [listing], before: [before] });
 

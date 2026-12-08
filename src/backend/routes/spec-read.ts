@@ -122,10 +122,33 @@ function parseCommonQuery(c: TcsContext): ParseResult {
   return { ok: true, query };
 }
 
+function parseV2Include(
+  c: TcsContext,
+):
+  | { readonly ok: true; readonly include?: "in_development" }
+  | { readonly ok: false; readonly response: Response } {
+  const raw = c.req.query("include");
+  if (raw === undefined) return { ok: true };
+  if (raw === "in_development") return { ok: true, include: "in_development" };
+  return {
+    ok: false,
+    response: tcsError(
+      c,
+      "invalid_argument",
+      "`include` only supports `in_development`",
+    ),
+  };
+}
+
 /** v2 query parser: only presentation facets are accepted on the wire. */
 function parseV2Query(c: TcsContext): ParseV2Result {
   const q = c.req.query();
   const query: ListListingsV2Query = {};
+  const parsedInclude = parseV2Include(c);
+  if (!parsedInclude.ok) return parsedInclude;
+  if (parsedInclude.include) {
+    (query as { include?: "in_development" }).include = parsedInclude.include;
+  }
   if (q.limit !== undefined) {
     const n = Number(q.limit);
     if (!Number.isInteger(n) || n < 1) {
@@ -334,7 +357,11 @@ export function createReadRoutes(
     const scope = c.req.param("scope");
     const slug = c.req.param("slug");
     if (!scope || !slug) return tcsError(c, "not_found", "missing scope/slug");
-    const listing = await getListingByScopeSlugV2(resolveDb(c), scope, slug);
+    const parsedInclude = parseV2Include(c);
+    if (!parsedInclude.ok) return parsedInclude.response;
+    const listing = await getListingByScopeSlugV2(resolveDb(c), scope, slug, {
+      include: parsedInclude.include,
+    });
     if (!listing)
       return tcsError(c, "not_found", `no listing ${scope}/${slug}`);
     return c.json(listing);
@@ -344,7 +371,11 @@ export function createReadRoutes(
     const scope = c.req.param("scope");
     const slug = c.req.param("slug");
     if (!scope || !slug) return tcsError(c, "not_found", "missing scope/slug");
-    const listing = await getListingByScopeSlugV2(resolveDb(c), scope, slug);
+    const parsedInclude = parseV2Include(c);
+    if (!parsedInclude.ok) return parsedInclude.response;
+    const listing = await getListingByScopeSlugV2(resolveDb(c), scope, slug, {
+      include: parsedInclude.include,
+    });
     if (!listing)
       return tcsError(c, "not_found", `no listing ${scope}/${slug}`);
     const cacheKey = `readme:v2:${listing.source.git}`;
@@ -370,7 +401,11 @@ export function createReadRoutes(
   app.get("/tcs/v2/listings/:id", async (c: TcsContext) => {
     const id = c.req.param("id");
     if (!id) return tcsError(c, "not_found", "missing listing id");
-    const listing = await getListingByIdV2(resolveDb(c), id);
+    const parsedInclude = parseV2Include(c);
+    if (!parsedInclude.ok) return parsedInclude.response;
+    const listing = await getListingByIdV2(resolveDb(c), id, {
+      include: parsedInclude.include,
+    });
     if (!listing) return tcsError(c, "not_found", `no listing with id ${id}`);
     return c.json(listing);
   });

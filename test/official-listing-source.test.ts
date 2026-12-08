@@ -23,48 +23,74 @@ describe("official listing source authority", () => {
     );
     expect(result.status).toBe(0);
 
-    for (const [id, slug, git, path] of [
+    for (const [id, slug, git, path, provider, status] of [
       [
-        "tako/takos-storage",
-        "takos-storage",
-        "https://github.com/tako0614/takos-storage",
-        ".",
-      ],
-      [
-        "tako/takos-git",
-        "takos-git",
-        "https://github.com/tako0614/takos-git",
-        ".",
-      ],
-      [
-        "tako/takos-office",
-        "takos-office",
-        "https://github.com/tako0614/takos-office",
-        ".",
-      ],
-      [
-        "tako/takos-computer",
-        "takos-computer",
-        "https://github.com/tako0614/takos-computer",
-        ".",
+        "tako/edge-starter",
+        "edge-starter",
+        "https://github.com/takos-inc/takosumi-store",
+        "examples/edge-starter",
+        "edge",
+        "visible",
       ],
       [
         "tako/yurucommu",
         "yurucommu",
-        "https://github.com/tako0614/yurucommu",
-        "deploy/takoform",
+        "https://github.com/takos-inc/yurucommu",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "visible",
+      ],
+      [
+        "tako/takos-storage",
+        "takos-storage",
+        "https://github.com/takos-inc/takos-storage",
+        ".",
+        "cloudflare",
+        "in_development",
+      ],
+      [
+        "tako/takos-git",
+        "takos-git",
+        "https://github.com/takos-inc/takos-git",
+        ".",
+        "cloudflare",
+        "in_development",
+      ],
+      [
+        "tako/takos-office",
+        "takos-office",
+        "https://github.com/takos-inc/takos-office",
+        ".",
+        "cloudflare",
+        "in_development",
+      ],
+      [
+        "tako/takos-computer",
+        "takos-computer",
+        "https://github.com/takos-inc/takos-computer",
+        ".",
+        "cloudflare",
+        "in_development",
       ],
       [
         "tako/takos",
         "takos",
-        "https://github.com/tako0614/takos",
+        "https://github.com/takos-inc/takos",
         "deploy/opentofu/cloudflare",
+        "cloudflare",
+        "in_development",
       ],
     ]) {
       expect(result.stdout).toContain(
         `VALUES ('${id}', 'tako', '${slug}', '${git}', '${git}', '${path}',`,
       );
+      expect(result.stdout).toContain(`'${provider}'`);
+      expect(result.stdout).toContain(`'${status}'`);
     }
+    expect(result.stdout).not.toContain("https://github.com/tako0614/");
+    expect(result.stdout).toContain(
+      "status=CASE WHEN listings.status = 'hidden' THEN 'hidden' ELSE excluded.status END",
+    );
   });
 
   test("keeps the reviewed manifest path when remote metadata disagrees", () => {
