@@ -429,6 +429,10 @@ if (RETIRED_OFFICIAL_IDS.length > 0) {
 
 for (const listing of official) {
   const row = listingToInsert(listing) as Record<string, unknown>;
+  // Keep an explicit reviewed root distinct from repository-only rows. The
+  // existing path column already supports both the empty string and `.`; no
+  // schema change is needed, and ordinary publisher writes keep root empty.
+  if (listing.source.path === ".") row.path = ".";
   const fields = Object.keys(row);
   const cols = fields.map(sqlColOf);
   const vals = fields.map((f) => sqlValue(row[f]));
