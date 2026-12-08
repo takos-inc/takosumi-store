@@ -50,7 +50,7 @@ export const TEST_LISTINGS: readonly Listing[] = [
   app("takos", 60, {
     source: {
       git: "https://github.com/tako0614/takos.git",
-      path: "deploy/opentofu",
+      path: "deploy/opentofu/cloudflare",
     },
     category: "workspace",
     tags: ["workspace", "ai"],

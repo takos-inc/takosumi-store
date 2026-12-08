@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { createTestDb } from "./helpers/test-db.ts";
 import { jreq } from "./helpers/http.ts";
 import { login } from "./helpers/login.ts";
@@ -6,6 +7,7 @@ import type { StoreDb } from "../src/backend/db/client.ts";
 import type { Env } from "../src/backend/types.ts";
 import { createPublishRoutes } from "../src/backend/routes/publish.ts";
 import { createReadRoutes } from "../src/backend/routes/spec-read.ts";
+import { listings } from "../src/backend/db/schema.ts";
 
 function body(over: Record<string, unknown> = {}) {
   return {
@@ -468,16 +470,23 @@ describe("publish routes", () => {
       path: ".",
     });
 
-    const duplicate = await jreq(pub, "/publish/listings", {
-      cookie,
-      body: body({
-        source: {
-          git: "https://github.com/o/root",
-          path: ".",
-        },
-      }),
-    });
-    expect(duplicate.status).toBe(409);
+    await db
+      .update(listings)
+      .set({ path: "." })
+      .where(eq(listings.gitIdentity, "https://github.com/o/root"));
+
+    for (const path of ["", "."]) {
+      const duplicate = await jreq(pub, "/publish/listings", {
+        cookie,
+        body: body({
+          source: {
+            git: "https://github.com/o/root",
+            path,
+          },
+        }),
+      });
+      expect(duplicate.status).toBe(409);
+    }
   });
 
   test("status toggle unpublishes (hidden) and republishes (visible)", async () => {

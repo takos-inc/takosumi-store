@@ -28,7 +28,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { R2Bucket } from "@cloudflare/workers-types";
-import { listingToInsert } from "../src/backend/db/listings-store.ts";
 import { listings } from "../src/backend/db/schema.ts";
 import { rehostListingIcon } from "../src/backend/lib/icon-rehost.ts";
 import { validatePublishInput } from "../src/backend/lib/listing-validate.ts";
@@ -36,6 +35,7 @@ import type { Listing, LocalizedText } from "../spec/listing.ts";
 import {
   officialListingMetadataOverrides,
   officialListingSource,
+  officialListingToInsert,
 } from "./official-listing-source.ts";
 
 const t = (ja: string, en: string): LocalizedText => ({ ja, en });
@@ -428,7 +428,7 @@ if (RETIRED_OFFICIAL_IDS.length > 0) {
 }
 
 for (const listing of official) {
-  const row = listingToInsert(listing) as Record<string, unknown>;
+  const row = officialListingToInsert(listing) as Record<string, unknown>;
   const fields = Object.keys(row);
   const cols = fields.map(sqlColOf);
   const vals = fields.map((f) => sqlValue(row[f]));

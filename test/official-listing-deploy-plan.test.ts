@@ -63,6 +63,49 @@ const before = {
 };
 
 describe("official listing deploy plan", () => {
+  test("reviewed root paths agree across production CAS, rollback, and readback", () => {
+    const rootListing: Listing = {
+      ...listing,
+      id: "tako/takos-office",
+      scope: "tako",
+      slug: "takos-office",
+      source: {
+        git: "https://github.com/tako0614/takos-office",
+        path: ".",
+      },
+    };
+    const rootBefore = {
+      ...before,
+      id: "tako/takos-office",
+      scope: "tako",
+      slug: "takos-office",
+      git: "https://github.com/tako0614/takos-office",
+      path: "",
+    };
+
+    const mutation = casMutationSql({
+      desired: [rootListing],
+      before: [rootBefore],
+    });
+    expect(mutation).toContain("path='.'");
+    expect(mutation).toContain("path IS ''");
+
+    const rollback = rollbackSql({
+      desired: [rootListing],
+      before: [rootBefore],
+    });
+    expect(rollback).toContain("path=''");
+    expect(rollback).toContain("path IS '.'");
+
+    expect(
+      publicListingExpectation(rootListing, { ...rootBefore, path: "." })
+        .source,
+    ).toEqual({
+      git: "https://github.com/tako0614/takos-office",
+      path: ".",
+    });
+  });
+
   test("updates only manifest-owned fields and CAS-guards their prior values", () => {
     const sql = casMutationSql({ desired: [listing], before: [before] });
 

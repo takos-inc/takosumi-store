@@ -1,4 +1,15 @@
-import { and, asc, desc, eq, gt, lt, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  lt,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import type { StoreDb } from "./client.ts";
 import { listings, type ListingInsert, type ListingRow } from "./schema.ts";
 import {
@@ -103,7 +114,15 @@ export function rowToListingV2(row: ListingRow): ListingV2 {
     id: row.id,
     scope: row.scope,
     slug: row.slug,
-    source: path === "." ? { git } : { git, path },
+    // Empty storage means repository-only discovery. The official loader may
+    // retain an explicit dot only when its curated manifest reviewed the root
+    // module; third-party rows with an unknown path remain URL-only.
+    source:
+      row.path === "."
+        ? { git, path: "." }
+        : path === "."
+          ? { git }
+          : { git, path },
     ...(row.category ? { category: row.category } : {}),
     ...(parseJsonArray<string>(row.tags).length > 0
       ? { tags: parseJsonArray<string>(row.tags) }
@@ -551,7 +570,9 @@ async function findBySource(
 ): Promise<ListingRow | null> {
   const conditions = [
     eq(listings.gitIdentity, git),
-    eq(listings.path, storedModulePath(path)),
+    path === "."
+      ? inArray(listings.path, ["", "."])
+      : eq(listings.path, storedModulePath(path)),
   ];
   if (excludeId) conditions.push(sql`${listings.id} != ${excludeId}`);
   const rows = (await db

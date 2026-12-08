@@ -1,10 +1,72 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   officialListingMetadataOverrides,
   officialListingSource,
 } from "../scripts/official-listing-source.ts";
 
 describe("official listing source authority", () => {
+  test("official listing SQL retains each reviewed root and nested module path", () => {
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/load-official-listings.ts"],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TAKOSUMI_STORE_OFFICIAL_METADATA_MODE: "manifest-only",
+          TAKOSUMI_STORE_ICON_REHOST: "",
+          TAKOSUMI_STORE_OFFICIAL_LOCAL_REPO_ROOT: "",
+        },
+      },
+    );
+    expect(result.status).toBe(0);
+
+    for (const [id, slug, git, path] of [
+      [
+        "tako/takos-storage",
+        "takos-storage",
+        "https://github.com/tako0614/takos-storage",
+        ".",
+      ],
+      [
+        "tako/takos-git",
+        "takos-git",
+        "https://github.com/tako0614/takos-git",
+        ".",
+      ],
+      [
+        "tako/takos-office",
+        "takos-office",
+        "https://github.com/tako0614/takos-office",
+        ".",
+      ],
+      [
+        "tako/takos-computer",
+        "takos-computer",
+        "https://github.com/tako0614/takos-computer",
+        ".",
+      ],
+      [
+        "tako/yurucommu",
+        "yurucommu",
+        "https://github.com/tako0614/yurucommu",
+        "deploy/takoform",
+      ],
+      [
+        "tako/takos",
+        "takos",
+        "https://github.com/tako0614/takos",
+        "deploy/opentofu/cloudflare",
+      ],
+    ]) {
+      expect(result.stdout).toContain(
+        `VALUES ('${id}', 'tako', '${slug}', '${git}', '${git}', '${path}',`,
+      );
+    }
+  });
+
   test("keeps the reviewed manifest path when remote metadata disagrees", () => {
     expect(
       officialListingSource(

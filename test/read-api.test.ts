@@ -91,6 +91,16 @@ describe("read api", () => {
     expect(listing.name.ja).toBe("Yurucommu");
   });
 
+  test("Takos v1 listing retains the official nested OpenTofu module path", async () => {
+    const res = await get("/tcs/v1/listings/takos/takos");
+    expect(res.status).toBe(200);
+    const listing = await res.json();
+    expect(listing.source).toEqual({
+      git: "https://github.com/tako0614/takos",
+      path: "deploy/opentofu/cloudflare",
+    });
+  });
+
   test("unknown id → 404 envelope", async () => {
     const res = await get("/tcs/v1/listings/does-not-exist");
     expect(res.status).toBe(404);

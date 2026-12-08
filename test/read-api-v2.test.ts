@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { createTestDb } from "./helpers/test-db.ts";
 import type { StoreDb } from "../src/backend/db/client.ts";
+import { listings } from "../src/backend/db/schema.ts";
 import { createReadRoutes } from "../src/backend/routes/spec-read.ts";
 import { insertTestListings } from "./fixtures/listings.ts";
 import type { Env } from "../src/backend/types.ts";
@@ -50,7 +52,7 @@ describe("TCS 2.0 read API", () => {
     expect(page.items.map((item: { source: unknown }) => item.source)).toEqual([
       {
         git: "https://github.com/tako0614/takos",
-        path: "deploy/opentofu",
+        path: "deploy/opentofu/cloudflare",
       },
       {
         git: "https://github.com/tako0614/yurucommu",
@@ -65,12 +67,41 @@ describe("TCS 2.0 read API", () => {
     }
   });
 
-  test("a root-reviewed listing keeps the repository-only source tuple", async () => {
+  test("a blank root path keeps the repository-only source tuple", async () => {
     const res = await get("/tcs/v2/listings/takos/takos-office");
     expect(res.status).toBe(200);
     const listing = await res.json();
     expect(listing.source).toEqual({
       git: "https://github.com/tako0614/takos-office",
+    });
+  });
+
+  test("an explicitly stored reviewed root module includes path dot", async () => {
+    await db
+      .update(listings)
+      .set({ path: "." })
+      .where(eq(listings.id, "takos/takos-office"));
+
+    const reviewed = await get("/tcs/v2/listings/takos/takos-office");
+    expect(reviewed.status).toBe(200);
+    expect((await reviewed.json()).source).toEqual({
+      git: "https://github.com/tako0614/takos-office",
+      path: ".",
+    });
+
+    const page = await get("/tcs/v2/listings?limit=100");
+    const office = (await page.json()).items.find(
+      (item: { id: string }) => item.id === "takos/takos-office",
+    );
+    expect(office.source).toEqual({
+      git: "https://github.com/tako0614/takos-office",
+      path: ".",
+    });
+
+    const repositoryOnly = await get("/tcs/v2/listings/takos/takos-computer");
+    expect(repositoryOnly.status).toBe(200);
+    expect((await repositoryOnly.json()).source).toEqual({
+      git: "https://github.com/tako0614/takos-computer",
     });
   });
 
@@ -87,6 +118,13 @@ describe("TCS 2.0 read API", () => {
       path: "deploy/takoform",
     });
     expect(listing).not.toHaveProperty("path");
+
+    const takosDetail = await get("/tcs/v2/listings/takos/takos");
+    expect(takosDetail.status).toBe(200);
+    expect((await takosDetail.json()).source).toEqual({
+      git: "https://github.com/tako0614/takos",
+      path: "deploy/opentofu/cloudflare",
+    });
   });
 
   test("v2 rejects execution-looking legacy facets", async () => {
