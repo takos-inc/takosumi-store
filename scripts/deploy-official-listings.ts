@@ -16,8 +16,8 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { getTableColumns } from "drizzle-orm";
-import { listingToInsert } from "../src/backend/db/listings-store.ts";
 import { listings } from "../src/backend/db/schema.ts";
+import { officialListingToInsert } from "./official-listing-source.ts";
 import type { Listing } from "../spec/listing.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -218,7 +218,7 @@ export function casMutationSql(input: {
     );
   }
   for (const listing of input.desired) {
-    const row = listingToInsert(listing) as Record<string, unknown>;
+    const row = officialListingToInsert(listing) as Record<string, unknown>;
     const before = beforeById.get(listing.id);
     const fields = Object.keys(row);
     if (!before) {
@@ -259,7 +259,7 @@ export function rollbackSql(input: {
   );
   const out: string[] = [];
   for (const listing of input.desired) {
-    const desired = listingToInsert(listing) as Record<string, unknown>;
+    const desired = officialListingToInsert(listing) as Record<string, unknown>;
     const before = beforeById.get(listing.id);
     const fields = Object.keys(desired);
     if (!before) {
@@ -748,7 +748,10 @@ async function main(): Promise<void> {
       const after = afterById.get(listing.id);
       if (!after)
         throw new Error(`${listing.id} is absent after synchronization`);
-      const desiredRow = listingToInsert(wanted) as Record<string, unknown>;
+      const desiredRow = officialListingToInsert(wanted) as Record<
+        string,
+        unknown
+      >;
       for (const [field, value] of Object.entries(desiredRow)) {
         const column = sqlColumn(field);
         const expectedValue =

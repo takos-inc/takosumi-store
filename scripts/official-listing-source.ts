@@ -1,3 +1,7 @@
+import { listingToInsert } from "../src/backend/db/listings-store.ts";
+import { canonicalModulePath } from "../src/backend/lib/listing-validate.ts";
+import type { Listing } from "../spec/listing.ts";
+import type { ListingInsert } from "../src/backend/db/schema.ts";
 import type { ListingSource } from "../spec/listing-source.ts";
 
 const PRESENTATION_KEYS = [
@@ -21,6 +25,17 @@ export function officialListingSource(
   _repositoryMetadata: Readonly<Record<string, unknown>>,
 ): ListingSource {
   return { git: manifest.git, path: manifest.path };
+}
+
+/** Preserve the reviewed module path, including an explicit root dot, in the
+ * Store row written by both official synchronization entrypoints. */
+export function officialListingToInsert(listing: Listing): ListingInsert {
+  const row = listingToInsert(listing);
+  const path = canonicalModulePath(listing.source.path ?? "");
+  if (path === undefined) {
+    throw new Error("official listing source path is not canonical");
+  }
+  return { ...row, path };
 }
 
 /**
