@@ -9,6 +9,7 @@
     "dev": "bunx wrangler dev --config wrangler.local.toml",
     "dev:web": "bunx vite --config web/vite.config.ts",
     "check": "bun run fmt:check && bun run lint && bun run test && bun run build",
+    "check:catalog-conformance": "bun scripts/check-catalog-conformance.ts",
     "deploy": "bun scripts/deploy.mjs",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test test/ src/backend/ spec/",

@@ -60,7 +60,7 @@ type ListingDisplay = Pick<
   readonly iconUrl?: string;
 };
 
-interface OfficialSource {
+export interface OfficialSource {
   readonly scope: "tako";
   readonly slug: string;
   readonly git: string;
@@ -69,7 +69,7 @@ interface OfficialSource {
   readonly display: ListingDisplay;
 }
 
-const OFFICIAL_SOURCES: readonly OfficialSource[] = [
+export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
   {
     scope: "tako",
     slug: "edge-starter",
@@ -448,45 +448,47 @@ const sqlColOf = (field: string): string => {
   return col.name;
 };
 
-const official = await Promise.all(OFFICIAL_SOURCES.map(officialListing));
-if (process.argv.includes("--expected-json")) {
-  process.stdout.write(`${JSON.stringify(official)}\n`);
-  process.exit(0);
-}
-const out: string[] = [];
-if (RETIRED_OFFICIAL_IDS.length > 0) {
-  out.push(
-    `DELETE FROM listings WHERE id IN (${RETIRED_OFFICIAL_IDS.map(sqlValue).join(", ")});`,
-  );
-}
-
-for (const listing of official) {
-  const row = officialListingToInsert(listing) as Record<string, unknown>;
-  const fields = Object.keys(row);
-  const cols = fields.map(sqlColOf);
-  const vals = fields.map((f) => sqlValue(row[f]));
-  const preserve = new Set([
-    "id",
-    "createdAt",
-    "publisherId",
-    "publisherHandle",
-    "publisherDisplayName",
-    "badges",
-    // A manifest-only release is deliberately credentialless and cannot
-    // re-host icons. Keep the last validated public icon instead of erasing it.
-    ...(listing.iconUrl ? [] : ["iconUrl"]),
-  ]);
-  const updates = fields
-    .filter((f) => !preserve.has(f))
-    .map((f) =>
-      f === "status"
-        ? `status=CASE WHEN listings.status IN ('hidden', 'hidden_in_development') THEN listings.status ELSE excluded.status END`
-        : `${sqlColOf(f)}=excluded.${sqlColOf(f)}`,
+if (import.meta.main) {
+  const official = await Promise.all(OFFICIAL_SOURCES.map(officialListing));
+  if (process.argv.includes("--expected-json")) {
+    process.stdout.write(`${JSON.stringify(official)}\n`);
+    process.exit(0);
+  }
+  const out: string[] = [];
+  if (RETIRED_OFFICIAL_IDS.length > 0) {
+    out.push(
+      `DELETE FROM listings WHERE id IN (${RETIRED_OFFICIAL_IDS.map(sqlValue).join(", ")});`,
     );
-  out.push(
-    `INSERT INTO listings (${cols.join(", ")}) VALUES (${vals.join(", ")})\n` +
-      `ON CONFLICT(id) DO UPDATE SET ${updates.join(", ")};`,
-  );
-}
+  }
 
-console.log(out.join("\n\n"));
+  for (const listing of official) {
+    const row = officialListingToInsert(listing) as Record<string, unknown>;
+    const fields = Object.keys(row);
+    const cols = fields.map(sqlColOf);
+    const vals = fields.map((f) => sqlValue(row[f]));
+    const preserve = new Set([
+      "id",
+      "createdAt",
+      "publisherId",
+      "publisherHandle",
+      "publisherDisplayName",
+      "badges",
+      // A manifest-only release is deliberately credentialless and cannot
+      // re-host icons. Keep the last validated public icon instead of erasing it.
+      ...(listing.iconUrl ? [] : ["iconUrl"]),
+    ]);
+    const updates = fields
+      .filter((f) => !preserve.has(f))
+      .map((f) =>
+        f === "status"
+          ? `status=CASE WHEN listings.status IN ('hidden', 'hidden_in_development') THEN listings.status ELSE excluded.status END`
+          : `${sqlColOf(f)}=excluded.${sqlColOf(f)}`,
+      );
+    out.push(
+      `INSERT INTO listings (${cols.join(", ")}) VALUES (${vals.join(", ")})\n` +
+        `ON CONFLICT(id) DO UPDATE SET ${updates.join(", ")};`,
+    );
+  }
+
+  console.log(out.join("\n\n"));
+}
