@@ -252,12 +252,14 @@ export const ManagePage: Component = () => {
                                 class="chip chip-mini"
                                 classList={{
                                   "chip-ok": l.status === "visible",
-                                  "chip-muted": l.status === "hidden",
+                                  "chip-muted": l.status !== "visible",
                                 }}
                               >
                                 {l.status === "visible"
                                   ? t("statusVisible", locale())
-                                  : t("statusHidden", locale())}
+                                  : l.status === "in_development"
+                                    ? t("inDevelopment", locale())
+                                    : t("statusHidden", locale())}
                               </span>
                             </div>
                             <div class="manage-item-meta mono muted">
@@ -286,20 +288,22 @@ export const ManagePage: Component = () => {
                                 ? t("refreshing", locale())
                                 : t("refreshVersion", locale())}
                             </button>
-                            <button
-                              type="button"
-                              class="btn btn-ghost btn-sm"
-                              disabled={isBusy(l.id)}
-                              onClick={() => void toggle(l)}
-                            >
-                              {isActionBusy(l.id, "toggle")
-                                ? l.status === "visible"
-                                  ? t("unpublishing", locale())
-                                  : t("republishing", locale())
-                                : l.status === "visible"
-                                  ? t("unpublish", locale())
-                                  : t("republish", locale())}
-                            </button>
+                            <Show when={l.status !== "in_development"}>
+                              <button
+                                type="button"
+                                class="btn btn-ghost btn-sm"
+                                disabled={isBusy(l.id)}
+                                onClick={() => void toggle(l)}
+                              >
+                                {isActionBusy(l.id, "toggle")
+                                  ? l.status === "visible"
+                                    ? t("unpublishing", locale())
+                                    : t("republishing", locale())
+                                  : l.status === "visible"
+                                    ? t("unpublish", locale())
+                                    : t("republish", locale())}
+                              </button>
+                            </Show>
                             <button
                               type="button"
                               class="btn btn-ghost btn-sm btn-danger"

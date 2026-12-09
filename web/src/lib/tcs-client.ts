@@ -81,6 +81,7 @@ export async function fetchListingByScopeSlug(
   const path = `/tcs/v2/listings/${encodeURIComponent(scope)}/${encodeURIComponent(slug)}`;
   const res = await fetch(joinBase(base, path), {
     headers: { accept: "application/json" },
+    cache: "no-store",
     signal,
   });
   if (res.status === 404) return null;

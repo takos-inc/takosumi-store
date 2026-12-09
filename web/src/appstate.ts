@@ -5,12 +5,14 @@
  */
 import { createSignal } from "solid-js";
 import type { Locale } from "../../spec/api.ts";
+import type { ListingV2 } from "../../spec/v2/listing.ts";
 import {
   type AggregateState,
   initState,
   loadMore as aggLoadMore,
   sortItems,
 } from "./lib/aggregate.ts";
+import { reconcileCatalogItems } from "./lib/detail-freshness.ts";
 import { getServers } from "./lib/servers.ts";
 import { fetchAccountConfig, fetchMe, type Me } from "./lib/account-client.ts";
 import {
@@ -111,6 +113,18 @@ export function invalidateListings(): void {
   reqToken += 1;
   loadedAt = undefined;
   setAgg(freshCatalog());
+}
+
+/** Reconcile a live detail check back into the in-memory catalog list. */
+export function syncListingDetailInCatalog(
+  id: string,
+  liveListing: ListingV2 | null,
+): void {
+  setAgg((p) => {
+    const nextItems = reconcileCatalogItems(p.items, id, liveListing);
+    if (nextItems === p.items) return p;
+    return { ...p, items: nextItems };
+  });
 }
 
 export async function rebuild(): Promise<void> {

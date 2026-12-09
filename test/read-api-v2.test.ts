@@ -1,9 +1,12 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "./helpers/test-db.ts";
 import type { StoreDb } from "../src/backend/db/client.ts";
 import { listings } from "../src/backend/db/schema.ts";
-import { createReadRoutes } from "../src/backend/routes/spec-read.ts";
+import {
+  createReadRoutes,
+  readmeV2CacheKey,
+} from "../src/backend/routes/spec-read.ts";
 import { insertTestListings } from "./fixtures/listings.ts";
 import type { Env } from "../src/backend/types.ts";
 
@@ -211,5 +214,106 @@ describe("TCS 2.0 read API", () => {
     const badInclude = await get("/tcs/v2/listings?include=hidden");
     expect(badInclude.status).toBe(400);
     expect((await badInclude.json()).error.code).toBe("invalid_argument");
+  });
+
+  describe("v2 README cache key includes source.path", () => {
+    const realFetch = globalThis.fetch;
+    afterEach(() => {
+      globalThis.fetch = realFetch;
+    });
+
+    test("separates KV cache entries when a listing switches module path in the same repo", async () => {
+      expect(
+        readmeV2CacheKey({
+          git: "https://github.com/takos-inc/yurucommu",
+          path: "deploy/takoform",
+        }),
+      ).toBe(
+        "readme:v2:https://github.com/takos-inc/yurucommu#deploy/takoform",
+      );
+      expect(
+        readmeV2CacheKey({
+          git: "https://github.com/takos-inc/yurucommu",
+          path: "deploy/takoform-edge-v1",
+        }),
+      ).toBe(
+        "readme:v2:https://github.com/takos-inc/yurucommu#deploy/takoform-edge-v1",
+      );
+      expect(
+        readmeV2CacheKey({ git: "https://github.com/takos-inc/takos-git" }),
+      ).toBe("readme:v2:https://github.com/takos-inc/takos-git#.");
+
+      const kvStore = new Map<string, string>();
+      const kvEnv = {
+        APP_URL: "https://store.test",
+        KV: {
+          get: async (key: string) => kvStore.get(key) ?? null,
+          put: async (key: string, value: string) => {
+            kvStore.set(key, value);
+          },
+        },
+      } as unknown as Env;
+
+      const requestedUrls: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.endsWith("/deploy/takoform/README.md")) {
+          return new Response("# Legacy Takoform README\n", { status: 200 });
+        }
+        if (url.endsWith("/deploy/takoform-edge-v1/README.md")) {
+          return new Response("# Edge v1 README\n", { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      }) as unknown as typeof fetch;
+
+      // Initial path (deploy/takoform) fetches and caches under its path-scoped key.
+      const first = await app.fetch(
+        new Request(
+          "https://store.test/tcs/v2/listings/takos/yurucommu/readme",
+        ),
+        kvEnv,
+      );
+      expect(first.status).toBe(200);
+      expect((await first.json()).markdown).toBe("# Legacy Takoform README\n");
+      expect(requestedUrls).toHaveLength(1);
+
+      // Second read for the same path hits KV without another upstream fetch.
+      const cached = await app.fetch(
+        new Request(
+          "https://store.test/tcs/v2/listings/takos/yurucommu/readme",
+        ),
+        kvEnv,
+      );
+      expect(cached.status).toBe(200);
+      expect((await cached.json()).markdown).toBe("# Legacy Takoform README\n");
+      expect(requestedUrls).toHaveLength(1);
+
+      // Switching source.path within the same repo must not serve the stale cached README.
+      await db
+        .update(listings)
+        .set({ path: "deploy/takoform-edge-v1" })
+        .where(eq(listings.id, "takos/yurucommu"));
+
+      const switched = await app.fetch(
+        new Request(
+          "https://store.test/tcs/v2/listings/takos/yurucommu/readme",
+        ),
+        kvEnv,
+      );
+      expect(switched.status).toBe(200);
+      expect((await switched.json()).markdown).toBe("# Edge v1 README\n");
+      expect(requestedUrls).toHaveLength(2);
+      expect(
+        kvStore.has(
+          "readme:v2:https://github.com/tako0614/yurucommu#deploy/takoform",
+        ),
+      ).toBe(true);
+      expect(
+        kvStore.has(
+          "readme:v2:https://github.com/tako0614/yurucommu#deploy/takoform-edge-v1",
+        ),
+      ).toBe(true);
+    });
   });
 });

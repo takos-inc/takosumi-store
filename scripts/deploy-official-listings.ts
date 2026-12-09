@@ -211,7 +211,12 @@ function isProtectedField(
   if (alwaysProtectedFields.has(field)) return true;
   // Moderator-hidden rows stay hidden; official availability updates only
   // transition between visible and in_development.
-  if (field === "status" && before?.status === "hidden") return true;
+  if (
+    field === "status" &&
+    (before?.status === "hidden" || before?.status === "hidden_in_development")
+  ) {
+    return true;
+  }
   return false;
 }
 

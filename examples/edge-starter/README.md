@@ -18,9 +18,12 @@ A zero-config starter application demonstrating portable Edge deployment on Tako
 
 ## CLI quickstart
 
+`ModuleWorker` and `EdgeKVNamespace` are metered resources on Takoserver, so `takos-inc/edge` `1.0.0` requires an active Allowance ID (`TAKOFORM_ALLOWANCE_ID`) alongside your Host endpoint and token — even when running strictly within Takoserver's `$1.50/month` free credit. Create an Allowance in Takoserver (or via the Takoserver Allowances API) and export its ID before applying:
+
 ```bash
 export TAKOFORM_ENDPOINT="https://api.takoserver.com"
 export TAKOFORM_TOKEN="<your-host-token>"
+export TAKOFORM_ALLOWANCE_ID="<your-allowance-id>"
 
 tofu -chdir=examples/edge-starter init
 tofu -chdir=examples/edge-starter apply

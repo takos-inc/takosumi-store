@@ -15,8 +15,10 @@ export interface PublishBody {
   iconUrl?: string;
 }
 
-/** A publisher's own listing as returned by GET /publish/listings. */
-export type OwnedListing = ListingV2 & { status: "visible" | "hidden" };
+/** A publisher's own listing as returned by GET /publish/v2/listings. */
+export type OwnedListing = ListingV2 & {
+  status: "visible" | "in_development" | "hidden";
+};
 
 /** Rebuild the publish body from a listing (for PATCH; setup lives in Git). */
 export function bodyFromListing(l: ListingV2): PublishBody {

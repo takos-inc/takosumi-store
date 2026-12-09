@@ -480,7 +480,7 @@ for (const listing of official) {
     .filter((f) => !preserve.has(f))
     .map((f) =>
       f === "status"
-        ? `status=CASE WHEN listings.status = 'hidden' THEN 'hidden' ELSE excluded.status END`
+        ? `status=CASE WHEN listings.status IN ('hidden', 'hidden_in_development') THEN listings.status ELSE excluded.status END`
         : `${sqlColOf(f)}=excluded.${sqlColOf(f)}`,
     );
   out.push(

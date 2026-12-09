@@ -6,8 +6,11 @@ import { currentPublisher, requirePublisher } from "../lib/auth.ts";
 import type { StoreDb } from "../db/client.ts";
 import {
   getListingRow,
+  hideListing,
+  restoreHiddenListing,
   setListingBadges,
   setListingStatus,
+  type ListingStatus,
 } from "../db/listings-store.ts";
 import {
   createReport,
@@ -215,19 +218,64 @@ export function createModerationRoutes(
     return c.json({ ok: true });
   });
 
-  const setStatus = (status: "visible" | "hidden") => async (c: TcsContext) => {
+  app.post("/moderation/listings/:scope/:slug/hide", async (c: TcsContext) => {
     const db = resolveDb(c);
     const mod = await requireModerator(c, db);
     if (!mod.ok) return mod.response;
     const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
-    if (!(await getListingRow(db, id))) {
+    if (!(await hideListing(db, id))) {
       return jsonError(c, 404, "not_found", "no such listing");
     }
-    await setListingStatus(db, id, status);
-    return c.json({ ok: true });
-  };
-  app.post("/moderation/listings/:scope/:slug/hide", setStatus("hidden"));
-  app.post("/moderation/listings/:scope/:slug/show", setStatus("visible"));
+    return c.json({ ok: true, status: "hidden" as const });
+  });
+
+  app.post("/moderation/listings/:scope/:slug/show", async (c: TcsContext) => {
+    const db = resolveDb(c);
+    const mod = await requireModerator(c, db);
+    if (!mod.ok) return mod.response;
+    const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
+    const restored = await restoreHiddenListing(db, id);
+    if (!restored) {
+      return jsonError(c, 404, "not_found", "no such listing");
+    }
+    return c.json({ ok: true, status: restored });
+  });
+
+  app.post(
+    "/moderation/listings/:scope/:slug/status",
+    async (c: TcsContext) => {
+      const db = resolveDb(c);
+      const mod = await requireModerator(c, db);
+      if (!mod.ok) return mod.response;
+      const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
+      if (!(await getListingRow(db, id))) {
+        return jsonError(c, 404, "not_found", "no such listing");
+      }
+      const body = (await c.req.json().catch(() => null)) as {
+        status?: unknown;
+      } | null;
+      const target = body?.status;
+      if (
+        target !== "visible" &&
+        target !== "in_development" &&
+        target !== "hidden"
+      ) {
+        return jsonError(
+          c,
+          400,
+          "invalid_argument",
+          'status must be "visible", "in_development", or "hidden"',
+        );
+      }
+      const status: ListingStatus = target;
+      if (status === "hidden") {
+        await hideListing(db, id);
+      } else {
+        await setListingStatus(db, id, status);
+      }
+      return c.json({ ok: true, status });
+    },
+  );
 
   app.post(
     "/moderation/listings/:scope/:slug/badges",

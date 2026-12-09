@@ -9,7 +9,7 @@ import {
   type Component,
 } from "solid-js";
 import { A, useParams } from "@solidjs/router";
-import { agg, locale } from "../appstate.ts";
+import { agg, locale, syncListingDetailInCatalog } from "../appstate.ts";
 import type { ListingV2 } from "../../../spec/v2/listing.ts";
 import type { Locale } from "../../../spec/api.ts";
 import { pick, t, tagLabel } from "../lib/i18n.ts";
@@ -17,6 +17,10 @@ import {
   fetchListingByScopeSlug,
   fetchListingReadme,
 } from "../lib/tcs-client.ts";
+import {
+  resolveDetailView,
+  type LiveDetailResult,
+} from "../lib/detail-freshness.ts";
 import { homeBase } from "../lib/servers.ts";
 import { renderMarkdown } from "../lib/markdown.ts";
 import { setPageTitle } from "../lib/nav-history.ts";
@@ -46,25 +50,52 @@ export const AppDetailPage: Component = () => {
   const id = () => `${params.scope}/${params.slug}`;
   const fromFeed = () => agg().items.find((l) => l.id === id()) ?? null;
 
-  // Deep-link fallback: fetch the single listing from this store if the feed
-  // hasn't loaded it (e.g. the visitor opened /:scope/:slug directly).
+  // Always verify the listing against the live detail API (never trusting
+  // only the in-memory catalog cache) so a hidden or `in_development` listing
+  // never retains an active install CTA in an existing tab.
   const [fetched, { refetch }] = createResource(
-    () =>
-      fromFeed()
-        ? null
-        : ([params.scope, params.slug] as readonly [string, string]),
-    ([scope, slug]: readonly [string, string]) =>
-      fetchListingByScopeSlug(homeBase(), scope, slug),
+    () => [params.scope, params.slug] as readonly [string, string],
+    async ([scope, slug]): Promise<LiveDetailResult> => {
+      const requestedId = `${scope}/${slug}`;
+      const liveListing = await fetchListingByScopeSlug(
+        homeBase(),
+        scope,
+        slug,
+      );
+      syncListingDetailInCatalog(requestedId, liveListing);
+      return { id: requestedId, listing: liveListing };
+    },
   );
 
-  const listing = createMemo<ListingV2 | null>(
-    () => fromFeed() ?? (fetched.error ? null : (fetched() ?? null)),
+  // Re-verify when returning to an existing detail tab so moderation or
+  // availability changes take effect without requiring a hard reload.
+  createEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refetch();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    onCleanup(() => {
+      document.removeEventListener("visibilitychange", onVisibility);
+    });
+  });
+
+  const view = createMemo(() =>
+    resolveDetailView({
+      requestedId: id(),
+      loading: fetched.loading,
+      error: fetched.error,
+      live: fetched.error ? null : (fetched() ?? null),
+    }),
   );
-  const seenOn = () => fromFeed()?.seenOn ?? [];
-  const resolving = () => !listing() && fetched.loading;
-  const fetchFailed = () =>
-    !listing() && !fetched.loading && Boolean(fetched.error);
-  const notFound = () => !resolving() && !fetchFailed() && !listing();
+
+  const listing = createMemo<ListingV2 | null>(() => view().listing);
+  const seenOn = () => (listing() ? (fromFeed()?.seenOn ?? []) : []);
+  const resolving = () => view().resolving;
+  const fetchFailed = () => view().fetchFailed;
+  const notFound = () => view().notFound;
 
   createEffect(() => {
     const l = listing();

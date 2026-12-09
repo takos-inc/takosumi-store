@@ -20,6 +20,16 @@ import {
   type Locale,
 } from "../../../spec/api.ts";
 import type { ListListingsV2Query } from "../../../spec/v2/api.ts";
+import type { ListingSourceV2 } from "../../../spec/v2/listing-source.ts";
+
+/**
+ * KV cache key for a v2 listing README. Includes `source.path` alongside the
+ * Git repository URL so moving a listing to a new module directory within the
+ * same repository never serves a stale README from the previous directory.
+ */
+export function readmeV2CacheKey(source: ListingSourceV2): string {
+  return `readme:v2:${source.git}#${source.path ?? "."}`;
+}
 
 type ParseResult =
   | { ok: true; query: ListListingsQuery & { q?: string } }
@@ -378,7 +388,7 @@ export function createReadRoutes(
     });
     if (!listing)
       return tcsError(c, "not_found", `no listing ${scope}/${slug}`);
-    const cacheKey = `readme:v2:${listing.source.git}`;
+    const cacheKey = readmeV2CacheKey(listing.source);
     if (c.env.KV) {
       const cached = await c.env.KV.get(cacheKey);
       if (cached === "none") return tcsError(c, "not_found", "no README");

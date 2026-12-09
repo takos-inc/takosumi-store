@@ -20,11 +20,12 @@ import {
   createListingV2,
   getListingRow,
   hardDeleteListing,
+  hideListing,
   listOwnedListings,
   listOwnedListingsV2,
   rowToListing,
   rowToListingV2,
-  setListingStatus,
+  setOwnerListingStatus,
   slugTakenInScope,
   updateListingCore,
   updateListingV2Core,
@@ -364,7 +365,7 @@ export function createPublishRoutes(
       }
       await cleanupUnreferencedManagedIcon(c.env, originOf(c), db, row.iconUrl);
     } else {
-      if (!(await setListingStatus(db, id, "hidden", row.publisherId))) {
+      if (!(await hideListing(db, id, row.publisherId))) {
         return jsonError(c, 409, "conflict", "listing ownership changed");
       }
     }
@@ -394,7 +395,21 @@ export function createPublishRoutes(
           'status must be "visible" or "hidden"',
         );
       }
-      if (!(await setListingStatus(db, id, body.status, row.publisherId))) {
+      const outcome = await setOwnerListingStatus(
+        db,
+        id,
+        body.status,
+        row.publisherId,
+      );
+      if (outcome === "forbidden_promotion") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          'in_development listings cannot be promoted to "visible" via publisher status toggle',
+        );
+      }
+      if (outcome !== "updated") {
         return jsonError(c, 409, "conflict", "listing ownership changed");
       }
       const updated = await getListingRow(db, id);
@@ -595,7 +610,7 @@ export function createPublishRoutes(
       }
       await cleanupUnreferencedManagedIcon(c.env, originOf(c), db, row.iconUrl);
     } else {
-      if (!(await setListingStatus(db, id, "hidden", row.publisherId))) {
+      if (!(await hideListing(db, id, row.publisherId))) {
         return jsonError(c, 409, "conflict", "listing ownership changed");
       }
     }
@@ -626,7 +641,21 @@ export function createPublishRoutes(
         'status must be "visible" or "hidden"',
       );
     }
-    if (!(await setListingStatus(db, id, status, row.publisherId))) {
+    const outcome = await setOwnerListingStatus(
+      db,
+      id,
+      status,
+      row.publisherId,
+    );
+    if (outcome === "forbidden_promotion") {
+      return jsonError(
+        c,
+        409,
+        "failed_precondition",
+        'in_development listings cannot be promoted to "visible" via publisher status toggle',
+      );
+    }
+    if (outcome !== "updated") {
       return jsonError(c, 409, "conflict", "listing ownership changed");
     }
     const updated = await getListingRow(db, id);
