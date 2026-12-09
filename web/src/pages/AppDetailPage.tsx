@@ -18,6 +18,7 @@ import {
   fetchListingReadme,
 } from "../lib/tcs-client.ts";
 import {
+  createLiveDetailLoader,
   resolveDetailView,
   type LiveDetailResult,
 } from "../lib/detail-freshness.ts";
@@ -52,27 +53,32 @@ export const AppDetailPage: Component = () => {
 
   // Always verify the listing against the live detail API (never trusting
   // only the in-memory catalog cache) so a hidden or `in_development` listing
-  // never retains an active install CTA in an existing tab.
+  // never retains an active install CTA in an existing tab. Superseded or
+  // unmounted requests are aborted and fenced by sequence number so stale
+  // out-of-order responses cannot clobber or falsely evict catalog items.
+  const detailLoader = createLiveDetailLoader({
+    fetchDetail: (scope, slug, signal) =>
+      fetchListingByScopeSlug(homeBase(), scope, slug, signal),
+    onResolved: syncListingDetailInCatalog,
+  });
+
+  onCleanup(() => {
+    detailLoader.abort();
+  });
+
   const [fetched, { refetch }] = createResource(
     () => [params.scope, params.slug] as readonly [string, string],
-    async ([scope, slug]): Promise<LiveDetailResult> => {
-      const requestedId = `${scope}/${slug}`;
-      const liveListing = await fetchListingByScopeSlug(
-        homeBase(),
-        scope,
-        slug,
-      );
-      syncListingDetailInCatalog(requestedId, liveListing);
-      return { id: requestedId, listing: liveListing };
-    },
+    ([scope, slug]): Promise<LiveDetailResult> =>
+      detailLoader.load(scope, slug),
   );
 
   // Re-verify when returning to an existing detail tab so moderation or
-  // availability changes take effect without requiring a hard reload.
+  // availability changes take effect without requiring a hard reload, while
+  // avoiding duplicate overlapping fetches if one is already in flight.
   createEffect(() => {
     if (typeof document === "undefined") return;
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && !fetched.loading) {
         void refetch();
       }
     };

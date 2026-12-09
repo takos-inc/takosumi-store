@@ -6,6 +6,59 @@ export interface LiveDetailResult {
   readonly listing: ListingV2 | null;
 }
 
+export interface LiveDetailLoader {
+  load(scope: string, slug: string): Promise<LiveDetailResult>;
+  abort(): void;
+}
+
+/**
+ * Request gate for live detail verification: aborts superseded in-flight
+ * requests via AbortController and uses a monotonic sequence counter so a
+ * stale, out-of-order, or aborted response can never overwrite or evict a
+ * newer listing in the shared catalog state.
+ */
+export function createLiveDetailLoader(options: {
+  readonly fetchDetail: (
+    scope: string,
+    slug: string,
+    signal: AbortSignal,
+  ) => Promise<ListingV2 | null>;
+  readonly onResolved: (id: string, listing: ListingV2 | null) => void;
+}): LiveDetailLoader {
+  let activeSeq = 0;
+  let activeController: AbortController | null = null;
+
+  return {
+    abort() {
+      activeSeq += 1;
+      activeController?.abort();
+      activeController = null;
+    },
+    async load(scope: string, slug: string): Promise<LiveDetailResult> {
+      const seq = ++activeSeq;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      const requestedId = `${scope}/${slug}`;
+      try {
+        const liveListing = await options.fetchDetail(
+          scope,
+          slug,
+          controller.signal,
+        );
+        if (seq === activeSeq && !controller.signal.aborted) {
+          options.onResolved(requestedId, liveListing);
+        }
+        return { id: requestedId, listing: liveListing };
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+      }
+    },
+  };
+}
+
 export interface LiveDetailSnapshot {
   readonly requestedId: string;
   readonly loading: boolean;

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { ListingV2 } from "../spec/v2/listing.ts";
 import type { AggregatedListing } from "../web/src/lib/aggregate.ts";
 import {
+  createLiveDetailLoader,
   reconcileCatalogItems,
   resolveDetailView,
 } from "../web/src/lib/detail-freshness.ts";
@@ -162,5 +163,67 @@ describe("AppDetailPage live freshness and stale-cache eviction", () => {
         cache: "no-store",
       },
     ]);
+  });
+
+  test("createLiveDetailLoader aborts superseded requests and fences stale out-of-order responses from evicting or clobbering newer state", async () => {
+    const signals: AbortSignal[] = [];
+    const resolvers: Array<(value: ListingV2 | null) => void> = [];
+    let catalog: readonly AggregatedListing[] = [
+      {
+        ...makeListing({ description: { ja: "旧", en: "Initial" } }),
+        seenOn: ["https://store.takosumi.com"],
+        primaryServer: "https://store.takosumi.com",
+        primaryHome: true,
+      },
+    ];
+
+    const loader = createLiveDetailLoader({
+      fetchDetail: (_scope, _slug, signal) => {
+        signals.push(signal);
+        return new Promise<ListingV2 | null>((resolve) => {
+          resolvers.push(resolve);
+        });
+      },
+      onResolved: (id, listing) => {
+        catalog = reconcileCatalogItems(catalog, id, listing);
+      },
+    });
+
+    // Request #1 starts (e.g. sees 404 right before restoration) and stays slow.
+    const req1 = loader.load("tako", "yurucommu");
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    // Request #2 starts (e.g. re-verify after restoration) -> immediately aborts #1.
+    const req2 = loader.load("tako", "yurucommu");
+    expect(signals).toHaveLength(2);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(false);
+
+    // Request #2 resolves first with the freshly restored listing.
+    const restored = makeListing({
+      description: { ja: "復元済み", en: "Restored" },
+    });
+    resolvers[1]!(restored);
+    await req2;
+    expect(catalog).toHaveLength(1);
+    expect(catalog[0]?.description.en).toBe("Restored");
+
+    // Request #1 finishes late out-of-order with null (404) despite abort:
+    // monotonic sequence + abort check must NOT evict or clobber the restored item.
+    resolvers[0]!(null);
+    await req1;
+    expect(catalog).toHaveLength(1);
+    expect(catalog[0]?.description.en).toBe("Restored");
+
+    // Request #3 aborted via loader.abort() on unmount must also never mutate catalog.
+    const req3 = loader.load("tako", "yurucommu");
+    expect(signals).toHaveLength(3);
+    loader.abort();
+    expect(signals[2]!.aborted).toBe(true);
+    resolvers[2]!(null);
+    await req3;
+    expect(catalog).toHaveLength(1);
+    expect(catalog[0]?.description.en).toBe("Restored");
   });
 });

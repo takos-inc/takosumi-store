@@ -242,6 +242,28 @@ describe("TCS 2.0 read API", () => {
       expect(
         readmeV2CacheKey({ git: "https://github.com/takos-inc/takos-git" }),
       ).toBe("readme:v2:https://github.com/takos-inc/takos-git#.");
+      for (const rootPath of [undefined, "", "   ", ".", "./", "/"]) {
+        expect(
+          readmeV2CacheKey({
+            git: "https://github.com/takos-inc/takos-git",
+            ...(rootPath === undefined ? {} : { path: rootPath }),
+          }),
+        ).toBe("readme:v2:https://github.com/takos-inc/takos-git#.");
+      }
+      for (const dirPath of [
+        "dir",
+        "./dir/",
+        "/dir/",
+        "  ./dir/  ",
+        "dir///",
+      ]) {
+        expect(
+          readmeV2CacheKey({
+            git: "https://github.com/takos-inc/takos-git",
+            path: dirPath,
+          }),
+        ).toBe("readme:v2:https://github.com/takos-inc/takos-git#dir");
+      }
 
       const kvStore = new Map<string, string>();
       const kvEnv = {

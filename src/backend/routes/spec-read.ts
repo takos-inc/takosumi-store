@@ -23,12 +23,26 @@ import type { ListListingsV2Query } from "../../../spec/v2/api.ts";
 import type { ListingSourceV2 } from "../../../spec/v2/listing-source.ts";
 
 /**
- * KV cache key for a v2 listing README. Includes `source.path` alongside the
- * Git repository URL so moving a listing to a new module directory within the
- * same repository never serves a stale README from the previous directory.
+ * Normalize a listing's module path for README cache keys identically to
+ * `fetchListingReadme` (`src/backend/lib/readme.ts`), so equivalent spellings
+ * (`undefined`, `""`, `"."`, `"./dir/"`, `"/dir/"`) share one canonical key.
+ */
+function normalizeReadmeCachePath(path?: string): string {
+  const trimmed = (path ?? "")
+    .trim()
+    .replace(/^(?:\.\/|\/)+/u, "")
+    .replace(/\/+$/u, "");
+  return trimmed === "" || trimmed === "." ? "." : trimmed;
+}
+
+/**
+ * KV cache key for a v2 listing README. Includes normalized `source.path`
+ * alongside the Git repository URL so moving a listing to a new module
+ * directory within the same repository never serves a stale README from the
+ * previous directory.
  */
 export function readmeV2CacheKey(source: ListingSourceV2): string {
-  return `readme:v2:${source.git}#${source.path ?? "."}`;
+  return `readme:v2:${source.git}#${normalizeReadmeCachePath(source.path)}`;
 }
 
 type ParseResult =
