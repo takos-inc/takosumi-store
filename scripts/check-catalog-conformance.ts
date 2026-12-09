@@ -8,10 +8,10 @@
  *   bun run check:catalog-conformance -- --store-url https://store.takosumi.com
  *   bun run check:catalog-conformance -- --listing tako/yurucommu --json
  */
-import type { ListingsPageV2 } from "../spec/v2/api.ts";
 import { OFFICIAL_SOURCES } from "./load-official-listings.ts";
 import {
   checkCatalogConformance,
+  fetchVisibleListingsFromStore,
   type CatalogListingTarget,
 } from "./catalog-conformance.ts";
 
@@ -43,41 +43,6 @@ function parseArgs(argv: readonly string[]): {
     }
   }
   return { storeUrl, listingFilter, json };
-}
-
-async function fetchVisibleListingsFromStore(
-  storeUrl: string,
-): Promise<CatalogListingTarget[]> {
-  const base = storeUrl.trim().replace(/\/+$/u, "");
-  const out: CatalogListingTarget[] = [];
-  let cursor: string | undefined;
-  let pages = 0;
-  do {
-    pages += 1;
-    if (pages > 50) throw new Error("catalog pagination exceeded 50 pages");
-    const params = new URLSearchParams({ limit: "100" });
-    if (cursor) params.set("cursor", cursor);
-    const res = await fetch(`${base}/tcs/v2/listings?${params}`, {
-      headers: { accept: "application/json" },
-    });
-    if (!res.ok) {
-      throw new Error(
-        `GET ${base}/tcs/v2/listings returned HTTP ${res.status}`,
-      );
-    }
-    const page = (await res.json()) as ListingsPageV2;
-    for (const item of page.items) {
-      if (item.badges?.includes("in_development")) continue;
-      out.push({
-        id: item.id,
-        git: item.source.git,
-        path: item.source.path ?? ".",
-        availability: "visible",
-      });
-    }
-    cursor = page.nextCursor;
-  } while (cursor);
-  return out;
 }
 
 if (import.meta.main) {

@@ -1,14 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   auditModuleDirectory,
   checkCatalogConformance,
+  checkListingConformance,
+  defaultCheckoutSource,
+  defaultResolveGitRefs,
   extractHclExecutableCode,
+  extractLifecycleBlocks,
+  fetchVisibleListingsFromStore,
+  parseHclAssignments,
   parseLsRemoteOutput,
+  parseSafeModulePath,
   selectTargetGitRef,
+  stripHclComments,
+  validateGitRef,
+  validatePublicHttpsArtifactUrl,
+  validatePublicHttpsGitUrl,
+  validatePublicHttpsStoreUrl,
   verifyArtifactManifests,
   type GitRemoteRef,
 } from "../scripts/catalog-conformance.ts";
@@ -525,5 +537,513 @@ resource "edge_worker_bundle" "app" {
       expect(summary.listings[0]?.id).toBe("tako/starter");
       expect(summary.listings[0]?.resolvedRef).toBe("v1.0.0");
       expect(summary.listings[0]?.manifests[0]?.files).toHaveLength(1);
+    }));
+});
+
+describe("catalog conformance — security & HCL regression coverage (P0/P1/P2)", () => {
+  test("[P0-1] blocks Git flag injection, non-HTTPS protocols, credentials, and private hosts", async () => {
+    const badGitUrls = [
+      "--upload-pack=touch /tmp/pwned",
+      "-c",
+      "file:///etc/passwd",
+      "ssh://git@github.com/takos-inc/yurucommu.git",
+      "http://github.com/takos-inc/yurucommu.git",
+      "https://user:pass@github.com/takos-inc/yurucommu.git",
+      "https://github.com/takos-inc/yurucommu.git?foo=1",
+      "https://github.com/takos-inc/yurucommu.git#frag",
+      "https://localhost/takos-inc/repo.git",
+      "https://localhost./takos-inc/repo.git",
+      "https://127.0.0.1/takos-inc/repo.git",
+      "https://repo.local/takos-inc/repo.git",
+      "https://github.com./takos-inc/yurucommu.git",
+      "https://github.com:8443/takos-inc/yurucommu.git",
+      "https://github.com/takos-inc/repo.git\n",
+    ];
+    for (const url of badGitUrls) {
+      expect(validatePublicHttpsGitUrl(url)).not.toBeNull();
+      await expect(defaultResolveGitRefs(url)).rejects.toThrow();
+      await expect(
+        defaultCheckoutSource(url, "v1.0.0", "1".repeat(40)),
+      ).rejects.toThrow();
+    }
+    expect(
+      validatePublicHttpsGitUrl("https://github.com/takos-inc/yurucommu.git"),
+    ).toBeNull();
+
+    const badRefs = [
+      "--upload-pack=sh",
+      "-badref",
+      "refs/heads/a..b",
+      "refs/heads/a b",
+      "refs/heads/a~1",
+      "refs/heads/a.lock",
+      "refs/heads/a\x00b",
+      "",
+    ];
+    for (const ref of badRefs) {
+      expect(validateGitRef(ref)).not.toBeNull();
+      await expect(
+        defaultCheckoutSource(
+          "https://github.com/takos-inc/yurucommu.git",
+          ref,
+          "1".repeat(40),
+        ),
+      ).rejects.toThrow();
+    }
+    expect(validateGitRef("v2.5.3")).toBeNull();
+    expect(validateGitRef("HEAD")).toBeNull();
+    expect(validateGitRef("refs/tags/v0.1.14")).toBeNull();
+
+    // checkListingConformance rejects malicious git URL and ref before invoking hooks.
+    let resolveCalled = false;
+    const report = await checkListingConformance(
+      {
+        id: "evil/flag-injection",
+        git: "--upload-pack=id",
+        path: "deploy/edge",
+        ref: "--all",
+      },
+      {
+        resolveGitRefs: async () => {
+          resolveCalled = true;
+          return [];
+        },
+      },
+    );
+    expect(resolveCalled).toBe(false);
+    expect(report.ok).toBe(false);
+    expect(report.violations.map((v) => v.code)).toContain("invalid_git_url");
+    expect(report.violations.map((v) => v.code)).toContain("invalid_git_ref");
+  });
+
+  test("[P0-2] blocks module path traversal and symlink escapes for moduleDir, .tf, lockfile, and .well-known/takosumi.json", () =>
+    withTempRepo(async (outerDir) => {
+      const repoDir = join(outerDir, "repo");
+      const outsideDir = join(outerDir, "outside");
+      await mkdir(join(repoDir, "deploy/edge"), { recursive: true });
+      await mkdir(outsideDir, { recursive: true });
+      await writeFile(
+        join(outsideDir, "secret.tf"),
+        'output "leak" { value = "x" }\n',
+      );
+      await writeFile(join(outsideDir, "lock"), "# outside lock\n");
+      await writeFile(
+        join(outsideDir, "takosumi.json"),
+        JSON.stringify({ install: { modules: { "deploy/edge": {} } } }),
+      );
+
+      // Path traversal / backslash / NUL / absolute path rejected.
+      for (const badPath of [
+        "../outside",
+        "deploy/../../outside",
+        "deploy\\edge",
+        "/etc/passwd",
+        "deploy/\x00edge",
+        "C:deploy/edge",
+      ]) {
+        expect(parseSafeModulePath(badPath).ok).toBe(false);
+        const res = auditModuleDirectory(repoDir, badPath);
+        expect(res.violations.map((v) => v.code)).toContain(
+          "invalid_module_path",
+        );
+      }
+
+      // Symlinked moduleDir rejected.
+      await symlink(outsideDir, join(repoDir, "linked-mod"));
+      const linkedModRes = auditModuleDirectory(repoDir, "linked-mod");
+      expect(linkedModRes.violations.map((v) => v.code)).toContain(
+        "symlink_not_allowed",
+      );
+
+      // Symlinked .tf, .terraform.lock.hcl, and .well-known/takosumi.json rejected.
+      const modDir = join(repoDir, "deploy/edge");
+      await symlink(join(outsideDir, "secret.tf"), join(modDir, "leak.tf"));
+      await symlink(
+        join(outsideDir, "lock"),
+        join(modDir, ".terraform.lock.hcl"),
+      );
+      await mkdir(join(repoDir, ".well-known"), { recursive: true });
+      await symlink(
+        join(outsideDir, "takosumi.json"),
+        join(repoDir, ".well-known/takosumi.json"),
+      );
+
+      const symAudit = auditModuleDirectory(repoDir, "deploy/edge");
+      const symViolations = symAudit.violations.filter(
+        (v) => v.code === "symlink_not_allowed",
+      );
+      expect(symViolations.length).toBeGreaterThanOrEqual(3);
+      expect(symAudit.hasLockfile).toBe(false);
+      expect(symAudit.hasTakosumiManifest).toBe(false);
+      expect(symAudit.tfFileCount).toBe(0);
+    }));
+
+  test("[P1-3] blocks trailing-dot SSRF bypass, enforces byte/file caps, rejects duplicate/unsafe paths, and validates --store-url", async () => {
+    // Trailing-dot & private/local hostnames rejected.
+    for (const badUrl of [
+      "https://localhost./artifacts/worker-manifest.json",
+      "https://foo.local./artifacts/worker-manifest.json",
+      "https://internal./artifacts/worker-manifest.json",
+      "https://yurucommu.com./artifacts/worker-manifest.json",
+      "https://169.254.169.254/latest/meta-data",
+      "https://[::1]/worker-manifest.json",
+    ]) {
+      expect(validatePublicHttpsArtifactUrl(badUrl)).not.toBeNull();
+    }
+    expect(
+      validatePublicHttpsArtifactUrl(
+        "https://yurucommu.com/artifacts/edge-v1/v2.5.3/worker-manifest.json",
+      ),
+    ).toBeNull();
+
+    // Oversized manifest (>1 MiB default) rejected via streaming byte cap.
+    const bigManifest = new Uint8Array(1024 * 1024 + 64);
+    const bigManifestRes = await verifyArtifactManifests(
+      [
+        {
+          kind: "worker",
+          url: "https://cdn.takosumi.com/big/worker-manifest.json",
+          sha256: sha256(bigManifest),
+        },
+      ],
+      (async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(bigManifest.slice(0, 512 * 1024));
+              controller.enqueue(bigManifest.slice(512 * 1024));
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        )) as unknown as typeof fetch,
+    );
+    expect(bigManifestRes.violations[0]?.code).toBe(
+      "artifact_manifest_unreachable",
+    );
+    expect(bigManifestRes.violations[0]?.message).toContain("byte limit");
+
+    // >512 files rejected before fetching files.
+    let fileFetchCount = 0;
+    const manyFilesManifest = JSON.stringify({
+      entrypoint: "f0.js",
+      files: Array.from({ length: 513 }, (_, idx) => ({
+        path: `f${idx}.js`,
+        url: `https://cdn.takosumi.com/many/f${idx}.js`,
+        sha256: "a".repeat(64),
+      })),
+    });
+    const manyFilesRes = await verifyArtifactManifests(
+      [
+        {
+          kind: "worker",
+          url: "https://cdn.takosumi.com/many/worker-manifest.json",
+          sha256: sha256(manyFilesManifest),
+        },
+      ],
+      (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("worker-manifest.json")) {
+          return new Response(manyFilesManifest, { status: 200 });
+        }
+        fileFetchCount += 1;
+        return new Response("x", { status: 200 });
+      }) as unknown as typeof fetch,
+    );
+    expect(manyFilesRes.violations.map((v) => v.code)).toContain(
+      "artifact_manifest_too_many_files",
+    );
+    expect(fileFetchCount).toBe(0);
+
+    // Duplicate paths, unsafe paths (\, ?, #), and aggregate byte limit enforced.
+    const dupAndUnsafeManifest = JSON.stringify({
+      entrypoint: "index.mjs",
+      files: [
+        {
+          path: "index.mjs",
+          url: "https://cdn.takosumi.com/dup/index.mjs",
+          sha256: sha256("a"),
+        },
+        {
+          path: "index.mjs",
+          url: "https://cdn.takosumi.com/dup/index.mjs",
+          sha256: sha256("a"),
+        },
+        {
+          path: "sub\\evil.js",
+          url: "https://cdn.takosumi.com/dup/evil.js",
+          sha256: sha256("b"),
+        },
+        {
+          path: "bad?query.js",
+          url: "https://cdn.takosumi.com/dup/query.js",
+          sha256: sha256("c"),
+        },
+      ],
+    });
+    const dupRes = await verifyArtifactManifests(
+      [
+        {
+          kind: "worker",
+          url: "https://cdn.takosumi.com/dup/worker-manifest.json",
+          sha256: sha256(dupAndUnsafeManifest),
+        },
+      ],
+      (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("worker-manifest.json")) {
+          return new Response(dupAndUnsafeManifest, { status: 200 });
+        }
+        return new Response("a", { status: 200 });
+      }) as unknown as typeof fetch,
+    );
+    const dupCodes = dupRes.violations.map((v) => v.code);
+    expect(dupCodes).toContain("artifact_file_duplicate_path");
+    expect(
+      dupCodes.filter((c) => c === "artifact_file_invalid_path"),
+    ).toHaveLength(2);
+
+    // Aggregate byte cap across files in a manifest.
+    const chunkA = "x".repeat(600);
+    const chunkB = "y".repeat(600);
+    const aggManifest = JSON.stringify({
+      entrypoint: "a.js",
+      files: [
+        {
+          path: "a.js",
+          url: "https://cdn.takosumi.com/agg/a.js",
+          sha256: sha256(chunkA),
+        },
+        {
+          path: "b.js",
+          url: "https://cdn.takosumi.com/agg/b.js",
+          sha256: sha256(chunkB),
+        },
+      ],
+    });
+    const aggRes = await verifyArtifactManifests(
+      [
+        {
+          kind: "worker",
+          url: "https://cdn.takosumi.com/agg/worker-manifest.json",
+          sha256: sha256(aggManifest),
+        },
+      ],
+      (async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("worker-manifest.json"))
+          return new Response(aggManifest, { status: 200 });
+        if (u.endsWith("a.js")) return new Response(chunkA, { status: 200 });
+        return new Response(chunkB, { status: 200 });
+      }) as unknown as typeof fetch,
+      1,
+      { maxAggregateBytes: 1000 },
+    );
+    expect(aggRes.violations[0]?.code).toBe("artifact_file_unreachable");
+    expect(aggRes.violations[0]?.message).toContain("aggregate");
+
+    // --store-url validation, redirect rejection, and bounded page reads.
+    expect(
+      validatePublicHttpsStoreUrl("http://store.takosumi.com"),
+    ).not.toBeNull();
+    expect(validatePublicHttpsStoreUrl("https://localhost.")).not.toBeNull();
+    expect(
+      validatePublicHttpsStoreUrl("https://store.takosumi.com?x=1"),
+    ).not.toBeNull();
+    expect(
+      validatePublicHttpsStoreUrl("https://store.takosumi.com"),
+    ).toBeNull();
+
+    await expect(
+      fetchVisibleListingsFromStore("http://127.0.0.1:8787"),
+    ).rejects.toThrow();
+    await expect(
+      fetchVisibleListingsFromStore(
+        "https://store.takosumi.com",
+        (async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: "https://evil.example/" },
+          })) as unknown as typeof fetch,
+      ),
+    ).rejects.toThrow(/without redirects/u);
+    await expect(
+      fetchVisibleListingsFromStore(
+        "https://store.takosumi.com",
+        (async () =>
+          new Response("x".repeat(2048), {
+            status: 200,
+          })) as unknown as typeof fetch,
+        { maxPageBytes: 512 },
+      ),
+    ).rejects.toThrow(/byte limit/u);
+  });
+
+  test('[P1-4 + P2] handles nested ${"https://"}, $$ escapes, heredocs, block-scoped lifecycle/output/variable parsing, and SHA-256 variable slicing', () =>
+    withTempRepo(async (repoDir) => {
+      // 1. Nested quoted string inside ${...} containing "https://" must NOT truncate as comment!
+      const nestedUrlHcl = `
+locals {
+  host = "\${replace(var.app_url, "https://", "")}" # trailing comment
+  escaped = "$\${timestamp()}"
+}
+`;
+      const stripped = stripHclComments(nestedUrlHcl);
+      expect(stripped).toContain('replace(var.app_url, "https://", "")');
+      expect(stripped).not.toContain("trailing comment");
+
+      const execOnly = extractHclExecutableCode(`
+        a = "\${replace(var.app_url, "https://", "")}"
+        b = "$\${timestamp()}"
+        b2 = "$$\${timestamp()}"
+        c = <<EOF
+literal timestamp() and $\${uuid()} are not executed
+EOF
+        d = <<-INDENT
+          real \${plantimestamp()} inside indented heredoc IS executed
+        INDENT
+      `);
+      expect(execOnly).toContain("replace(var.app_url");
+      expect(execOnly).not.toMatch(/\btimestamp\s*\(/u);
+      expect(execOnly).not.toMatch(/\buuid\s*\(/u);
+      expect(execOnly).toMatch(/\bplantimestamp\s*\(/u);
+
+      // 2. Fake lifecycle inside string, heredoc, or nested spec block MUST NOT satisfy CBD!
+      const fakeCbdResourceBody = `
+        name = "bundle-\${substr(var.worker_manifest_sha256, 0, 16)}"
+        note = "lifecycle {\\n  create_before_destroy = true\\n}"
+        doc  = <<EOF
+lifecycle {
+  create_before_destroy = true
+}
+EOF
+        spec {
+          lifecycle {
+            create_before_destroy = true
+          }
+        }
+      `;
+      expect(extractLifecycleBlocks(fakeCbdResourceBody)).toEqual([]);
+
+      // Top-level assignments ignore nested validation blocks and heredocs.
+      const varAttrs = parseHclAssignments(`
+        description = <<EOF
+default = "https://evil.example/fake.json"
+EOF
+        default = "https://yurucommu.com/artifacts/edge-v1/v2.5.3/worker-manifest.json"
+        validation {
+          condition     = length(var.worker_manifest_url) > 0
+          error_message = "default = \\"bad\\""
+        }
+      `);
+      expect(varAttrs.get("default")).toBe(
+        '"https://yurucommu.com/artifacts/edge-v1/v2.5.3/worker-manifest.json"',
+      );
+
+      // 3. End-to-end module audit: fake CBD fails, while valid direct CBD +
+      //    substr(var.worker_manifest_sha256, 0, 16) + $$ escape + nested "https://" +
+      //    non-sensitive output with "sensitive = true" in description PASSES!
+      const goodMod = join(repoDir, "deploy/good");
+      await mkdir(goodMod, { recursive: true });
+      await mkdir(join(repoDir, ".well-known"), { recursive: true });
+      await writeFile(join(goodMod, ".terraform.lock.hcl"), "# lock\n");
+      await writeFile(
+        join(goodMod, "main.tf"),
+        `
+locals {
+  clean_host  = "\${replace(var.app_url, "https://", "")}"
+  literal_tpl = "$\${timestamp()}"
+  doc = <<-DOC
+    Not a call: uuid() or $\${plantimestamp()}
+    Balanced or unbalanced } inside heredoc is fine
+  DOC
+}
+
+resource "edge_worker_bundle" "app" {
+  name = "app-\${substr(var.worker_manifest_sha256, 0, 16)}"
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+output "launch_url" {
+  description = "Plain output (do not set sensitive = true here)"
+  value       = "https://app.example.com/"
+  precondition {
+    condition     = true
+    error_message = "ephemeral = true"
+  }
+}
+`,
+      );
+      await writeFile(
+        join(goodMod, "variables.tf"),
+        `
+variable "app_url" {
+  type    = string
+  default = "https://app.example.com"
+}
+variable "worker_manifest_url" {
+  type        = string
+  description = <<EOF
+default = "https://evil.example/ignored.json"
+EOF
+  default     = "https://cdn.takosumi.com/v1/worker-manifest.json"
+  validation {
+    condition     = var.worker_manifest_url != ""
+    error_message = "required"
+  }
+}
+variable "worker_manifest_sha256" {
+  type    = string
+  default = "${"a".repeat(64)}"
+}
+`,
+      );
+      await writeFile(
+        join(repoDir, ".well-known/takosumi.json"),
+        JSON.stringify({
+          install: {
+            modules: {
+              "deploy/good": {
+                requires: [
+                  { kind: "identity.oidc", originOutput: "launch_url" },
+                ],
+              },
+            },
+          },
+        }),
+      );
+
+      const goodAudit = auditModuleDirectory(repoDir, "deploy/good");
+      expect(goodAudit.violations).toEqual([]);
+      expect(goodAudit.artifactPins).toEqual([
+        {
+          kind: "worker",
+          url: "https://cdn.takosumi.com/v1/worker-manifest.json",
+          sha256: "a".repeat(64),
+        },
+      ]);
+
+      // 4. Module attempting to spoof CBD inside heredoc / string / nested spec FAILS!
+      const spoofMod = join(repoDir, "deploy/spoof");
+      await mkdir(spoofMod, { recursive: true });
+      await writeFile(join(spoofMod, ".terraform.lock.hcl"), "# lock\n");
+      await writeFile(
+        join(spoofMod, "main.tf"),
+        `
+resource "edge_worker_bundle" "app" {
+  ${fakeCbdResourceBody}
+}
+variable "worker_manifest_url" {
+  default = "https://cdn.takosumi.com/v1/worker-manifest.json"
+}
+variable "worker_manifest_sha256" {
+  default = "${"a".repeat(64)}"
+}
+`,
+      );
+      const spoofAudit = auditModuleDirectory(repoDir, "deploy/spoof");
+      expect(spoofAudit.violations.map((v) => v.code)).toContain(
+        "missing_create_before_destroy",
+      );
     }));
 });
