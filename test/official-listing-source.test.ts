@@ -197,7 +197,7 @@ describe("official listing source authority", () => {
         "deploy/takoform-edge-v1",
         "edge",
         "social",
-        "in_development",
+        "visible",
       ],
       [
         "tako/takos-git",
