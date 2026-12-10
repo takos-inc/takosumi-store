@@ -42,8 +42,23 @@ const CONFIG_ENV = "TAKOSUMI_STORE_WRANGLER_CONFIG";
 const WRANGLER = resolve(repo, "node_modules/.bin/wrangler");
 
 const W = { surface: "takosumi-store-worker" };
+const STAGING = { surface: "takosumi-store-staging-code" };
 const L = { surface: "takosumi-store-official-listings" };
 const S = { surface: "takosumi-store-schema-current" };
+
+const PRODUCTION_REFUSED_ORIGINS = new Set(["https://store.takosumi.com"]);
+const PRODUCTION_REFUSED_WORKERS = new Set(["takosumi-store"]);
+const PRODUCTION_REFUSED_DATABASES = new Set(["takosumi-store-db"]);
+const REQUIRED_RUNTIME_TABLES = [
+  "listings",
+  "publishers",
+  "sessions",
+  "reports",
+  "report_rate_limits",
+  "listing_signal_daily",
+  "listing_signal_dedup",
+  "listing_signal_rate_limits",
+];
 
 const CONTRACT = {
   kind: "takos.deploy-contract@v2",
@@ -70,6 +85,25 @@ const CONTRACT = {
           "reads the active Worker Version through the same realized Wrangler config before publish and records it; restore that version through Wrangler using the same --config path",
         "failure-handling":
           "prints provider diagnostics, distinguishes pre-publication from post-publication failure, and never retries blindly; a failed v2 readback names the recorded previous version for operator reconciliation",
+      },
+    },
+    {
+      surface: STAGING.surface,
+      target: "cloudflare-worker:takosumi-store-staging",
+      lineage: "integration",
+      covers: ["src/backend", "web"],
+      requiresScripts: ["check"],
+      requiresTools: ["git", "bun", "wrangler"],
+      requiresEnv: [CONFIG_ENV, "TAKOSUMI_STORE_PUBLIC_ORIGIN"],
+      triggers: [],
+      obligations: {
+        provenance: `routine staging/rehearsal code lane (ADR 0017): refuses official production origin, Worker name, and D1 database name, reads target identity from ${CONFIG_ENV}, verifies required runtime tables and v2 indexes exist read-only, runs ${OWNER_GATE} once, and replays one dry-run executable index.js with --no-bundle`,
+        "post-conditions":
+          "reads /healthz, /tcs/v2/server-info (requiring spec 2.0, sort.recommended capability, and matching server.baseUrl), and /tcs/v2/listings?sort=recommended&limit=1 at the staging origin",
+        reversal:
+          "reads the active staging Worker Version through the same realized Wrangler config before upload and records the exact wrangler versions deploy rollback command",
+        "failure-handling":
+          "refuses production targets or missing runtime tables before mutation; distinguishes pre-publication from post-publication failure and prints the recorded previous version without blind retry",
       },
     },
     {
@@ -152,10 +186,10 @@ const requested = process.argv
   .filter((argument) => !argument.startsWith("--"));
 if (
   requested.length !== 1 ||
-  ![W.surface, L.surface, S.surface].includes(requested[0])
+  ![W.surface, STAGING.surface, L.surface, S.surface].includes(requested[0])
 ) {
   process.stderr.write(
-    `usage: bun run deploy -- <${W.surface}|${L.surface}|${S.surface}>\n`,
+    `usage: bun run deploy -- <${W.surface}|${STAGING.surface}|${L.surface}|${S.surface}>\n`,
   );
   process.exit(1);
 }
@@ -892,6 +926,221 @@ async function migrateSchema() {
   );
 }
 
+async function deployStagingCode() {
+  const configPath = configPathFromEnv();
+  const realized = validateConfig(configPath);
+  if (
+    PRODUCTION_REFUSED_ORIGINS.has(realized.origin) ||
+    PRODUCTION_REFUSED_WORKERS.has(realized.workerName) ||
+    PRODUCTION_REFUSED_DATABASES.has(realized.databaseName)
+  ) {
+    die(
+      `${STAGING.surface} refuses official production targets (${realized.workerName} / ${realized.origin} / ${realized.databaseName})`,
+    );
+  }
+  const schemaRows = d1Read(
+    realized.databaseName,
+    configPath,
+    schemaReadbackSql(),
+  );
+  const existingTables = new Set(
+    schemaRows
+      .filter((row) => row.type === "table")
+      .map((row) => String(row.name ?? "")),
+  );
+  const missingTables = REQUIRED_RUNTIME_TABLES.filter(
+    (table) => !existingTables.has(table),
+  );
+  if (missingTables.length > 0) {
+    die(
+      "staging D1 is missing required runtime tables; apply additive schema first",
+      [`missing: ${missingTables.join(", ")}`],
+    );
+  }
+  const indexRows = d1Read(
+    realized.databaseName,
+    configPath,
+    v2IndexReadbackSql(),
+  );
+  const expectedIndexes = [
+    "listings_v2_git_identity_unique",
+    "listings_v2_visible_updated_idx",
+    "listings_v2_visible_created_idx",
+    "listings_v2_visible_category_updated_idx",
+    "listings_v2_visible_category_created_idx",
+    "listings_v2_visible_scope_updated_idx",
+    "listings_v2_visible_scope_created_idx",
+  ];
+  const observedIndexes = new Set(
+    indexRows.map((row) => String(row.name ?? "")),
+  );
+  const missingIndexes = expectedIndexes.filter(
+    (name) => !observedIndexes.has(name),
+  );
+  if (missingIndexes.length > 0) {
+    die("staging D1 is missing required v2 indexes", [
+      `missing: ${missingIndexes.join(", ")}`,
+    ]);
+  }
+  const commit = git("rev-parse", "HEAD");
+  const dirty = git("status", "--porcelain");
+  process.stdout.write(
+    `staging source ${commit} (${git("rev-parse", "--abbrev-ref", "HEAD")})${dirty ? " [dirty]" : ""}\n`,
+  );
+  process.stdout.write(`\n==> ${OWNER_GATE}\n`);
+  run("bun", ["run", "check"], { stdio: "inherit" });
+
+  const workerEntry = join(repo, "src/backend/index.ts");
+  const assetsDirectory = join(repo, "dist");
+  if (!existsSync(workerEntry) || !existsSync(assetsDirectory)) {
+    die("the Worker entrypoint and built assets must exist before bundling");
+  }
+  const outDir = mkdtempSync(join(tmpdir(), "takosumi-store-staging-deploy-"));
+  chmodSync(outDir, 0o700);
+  const assetsDigest = assetTreeDigest(assetsDirectory);
+  process.stdout.write(`\n==> wrangler deploy --dry-run --outdir ${outDir}\n`);
+  try {
+    run(
+      WRANGLER,
+      [
+        "deploy",
+        workerEntry,
+        "--assets",
+        assetsDirectory,
+        "--dry-run",
+        "--outdir",
+        outDir,
+        "--config",
+        configPath,
+      ],
+      { allowFailure: true },
+    );
+  } catch (error) {
+    process.stderr.write(`${error.stdout ?? ""}${error.stderr ?? ""}\n`);
+    die("the staging candidate bundle could not be built; target is untouched");
+  }
+  let bundlePath;
+  try {
+    bundlePath = selectWorkerBundle(outDir);
+  } catch (error) {
+    die(error.message);
+  }
+  const bundleDigest = sha256(readFileSync(bundlePath));
+  process.stdout.write(
+    `candidate ${bundlePath} sha256 ${bundleDigest.slice(0, 16)}\nassets sha256 ${assetsDigest.slice(0, 16)}\n`,
+  );
+
+  let previous;
+  try {
+    const deployment = JSON.parse(
+      run(WRANGLER, [
+        "deployments",
+        "status",
+        "--json",
+        "--config",
+        configPath,
+      ]),
+    );
+    if (
+      !Array.isArray(deployment?.versions) ||
+      deployment.versions.length !== 1 ||
+      deployment.versions[0]?.percentage !== 100 ||
+      typeof deployment.versions[0]?.version_id !== "string"
+    ) {
+      throw new Error(
+        "active staging target is not serving one authoritative Worker Version at 100 percent",
+      );
+    }
+    previous = deployment.versions[0].version_id;
+  } catch (error) {
+    die(
+      `cannot read the active staging Worker deployment through ${CONFIG_ENV}: ${error.message}`,
+    );
+  }
+  process.stdout.write(`previous staging version ${previous}\n`);
+  const rollbackCommand = `${WRANGLER} versions deploy ${previous}@100% --config ${configPath}`;
+
+  process.stdout.write(`\n==> publishing ${realized.workerName}\n`);
+  try {
+    process.stdout.write(
+      run(WRANGLER, [
+        "deploy",
+        bundlePath,
+        "--no-bundle",
+        "--assets",
+        assetsDirectory,
+        "--config",
+        configPath,
+      ]),
+    );
+  } catch (error) {
+    process.stderr.write(`${error.stdout ?? ""}${error.stderr ?? ""}\n`);
+    die(
+      `staging publication failed after target preparation; reconcile version ${previous} before retrying`,
+    );
+  }
+
+  let currentVersion;
+  let post;
+  try {
+    const deployment = JSON.parse(
+      run(WRANGLER, [
+        "deployments",
+        "status",
+        "--json",
+        "--config",
+        configPath,
+      ]),
+    );
+    if (
+      !Array.isArray(deployment?.versions) ||
+      deployment.versions.length !== 1 ||
+      deployment.versions[0]?.percentage !== 100 ||
+      typeof deployment.versions[0]?.version_id !== "string"
+    ) {
+      throw new Error(
+        "post-publication staging target is not serving one Worker Version at 100 percent",
+      );
+    }
+    currentVersion = deployment.versions[0].version_id;
+    post = await probeV2(realized.origin);
+    const infoResp = await fetch(`${realized.origin}/tcs/v2/server-info`, {
+      headers: { accept: "application/json" },
+      redirect: "error",
+    });
+    const infoJson = await infoResp.json();
+    if (!infoJson?.spec?.capabilities?.includes("sort.recommended")) {
+      throw new Error(
+        "staging v2 server-info missing sort.recommended capability",
+      );
+    }
+    const recResp = await fetch(
+      `${realized.origin}/tcs/v2/listings?sort=recommended&limit=1`,
+      { headers: { accept: "application/json" }, redirect: "error" },
+    );
+    if (!recResp.ok) {
+      throw new Error(
+        `staging sort=recommended probe responded ${recResp.status}`,
+      );
+    }
+    const recJson = await recResp.json();
+    if (!Array.isArray(recJson?.items)) {
+      throw new Error("staging sort=recommended probe did not return items");
+    }
+  } catch (error) {
+    process.stderr.write(`${error.stack ?? error}\n`);
+    process.stdout.write(
+      `${JSON.stringify({ kind: "takos.deploy-result@v1", surface: STAGING.surface, target: `cloudflare-worker:${realized.workerName}`, commit, bundleDigest, assetsDigest, previousVersion: previous, currentVersion, rollbackCommand, postConditions: "FAILED", status: "INDETERMINATE" }, null, 2)}\n`,
+    );
+    die(
+      `staging v2 post-conditions failed; inspect version ${previous} using ${CONFIG_ENV}. Rollback: ${rollbackCommand}`,
+    );
+  }
+  process.stdout.write(
+    `${JSON.stringify({ kind: "takos.deploy-result@v1", surface: STAGING.surface, target: `cloudflare-worker:${realized.workerName}`, commit, bundleDigest, assetsDigest, previousVersion: previous, currentVersion, rollbackCommand, postConditions: "PASSED", status: "PUBLISHED", post }, null, 2)}\n`,
+  );
+}
+
 if (requested[0] === L.surface) {
   execFileSync("bun", ["scripts/deploy-official-listings.ts"], {
     cwd: repo,
@@ -899,6 +1148,8 @@ if (requested[0] === L.surface) {
   });
 } else if (requested[0] === S.surface) {
   await migrateSchema();
+} else if (requested[0] === STAGING.surface) {
+  await deployStagingCode();
 } else {
   await deployWorker();
 }

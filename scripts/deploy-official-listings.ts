@@ -29,6 +29,10 @@ const publicOrigin = "https://store.takosumi.com";
 const currentIds = [
   "tako/edge-starter",
   "tako/yurucommu",
+  "tako/yurumeet",
+  "tako/takos",
+  "tako/takos-office",
+  "tako/takos-storage",
   "tako/excalidraw",
   "tako/omni-tools",
   "tako/homer",
@@ -40,10 +44,7 @@ const currentIds = [
   "tako/json-crack",
   "tako/keeweb",
   "tako/vyline",
-  "tako/takos-storage",
   "tako/takos-git",
-  "tako/takos",
-  "tako/takos-office",
   "tako/takos-computer",
 ] as const;
 const retiredIds = ["tako/office", "tako/computer"] as const;
