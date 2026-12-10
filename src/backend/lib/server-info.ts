@@ -60,6 +60,7 @@ export const OFFICIAL_V2_CAPABILITIES: readonly TcsV2Capability[] = [
   "filter.scope",
   "sort.updated",
   "sort.created",
+  "sort.recommended",
   "icons",
 ];
 

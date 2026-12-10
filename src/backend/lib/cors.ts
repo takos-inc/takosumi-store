@@ -25,3 +25,27 @@ export async function readCors(
   await next();
   c.header("access-control-allow-origin", "*");
 }
+
+/**
+ * CORS for public cross-origin engagement signal ingestion
+ * (`POST /tcs/v2/listings/:scope/:slug/events`), enabling external dashboards
+ * (e.g. `app.takosumi.com`) to emit anonymous `view` / `install_start` events.
+ */
+export async function signalEventsCors(
+  c: TcsContext,
+  next: () => Promise<void>,
+): Promise<Response | void> {
+  if (c.req.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-headers": "content-type, accept",
+        "access-control-max-age": "86400",
+      },
+    });
+  }
+  await next();
+  c.header("access-control-allow-origin", "*");
+}

@@ -167,7 +167,55 @@ export const reportRateLimits = sqliteTable(
   }),
 );
 
+/** Daily aggregated anonymous engagement signals for algorithmic ranking. */
+export const listingSignalDaily = sqliteTable(
+  "listing_signal_daily",
+  {
+    listingId: text("listing_id").notNull(),
+    dayUtc: text("day_utc").notNull(),
+    views: integer("views").notNull().default(0),
+    installStarts: integer("install_starts").notNull().default(0),
+  },
+  (t) => ({
+    primary: primaryKey({
+      columns: [t.listingId, t.dayUtc],
+      name: "listing_signal_daily_pk",
+    }),
+    dayIdx: index("listing_signal_daily_day_idx").on(t.dayUtc, t.listingId),
+  }),
+);
+
+/** Short-lived salted deduplication keys (at most 1 event/viewer/day/type). */
+export const listingSignalDedup = sqliteTable(
+  "listing_signal_dedup",
+  {
+    dedupKey: text("dedup_key").primaryKey(),
+    dayUtc: text("day_utc").notNull(),
+  },
+  (t) => ({
+    dayIdx: index("listing_signal_dedup_day_idx").on(t.dayUtc),
+  }),
+);
+
+/** Atomic fixed-window counters against signal ingestion burst abuse. */
+export const listingSignalRateLimits = sqliteTable(
+  "listing_signal_rate_limits",
+  {
+    viewerHash: text("viewer_hash").notNull(),
+    bucketStart: text("bucket_start").notNull(),
+    count: integer("count").notNull(),
+  },
+  (t) => ({
+    primary: primaryKey({
+      columns: [t.viewerHash, t.bucketStart],
+      name: "listing_signal_rate_limits_pk",
+    }),
+    bucketIdx: index("listing_signal_rate_limits_bucket_idx").on(t.bucketStart),
+  }),
+);
+
 export type PublisherRow = typeof publishers.$inferSelect;
 export type PublisherInsert = typeof publishers.$inferInsert;
 export type SessionRow = typeof sessions.$inferSelect;
 export type ReportRow = typeof reports.$inferSelect;
+export type ListingSignalDailyRow = typeof listingSignalDaily.$inferSelect;

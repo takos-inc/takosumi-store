@@ -15,7 +15,9 @@ export interface EnvVars {
   readonly TAKOSUMI_ACCOUNTS_CLIENT_ID?: string;
   /** Optional confidential-client secret (public PKCE clients omit this). */
   readonly TAKOSUMI_ACCOUNTS_CLIENT_SECRET?: string;
-  /** Salt for hashing session cookie material. */
+  /** Optional dedicated salt for privacy-preserving event/report hashing. */
+  readonly REPORT_HASH_SALT?: string;
+  /** Salt for hashing session cookie material (also fallback for signal/report hashing). */
   readonly SESSION_HASH_SALT?: string;
   /** Comma-separated OIDC subjects granted the moderator role. */
   readonly TCS_MODERATOR_SUBS?: string;

@@ -9,4 +9,5 @@ export type TcsV2Capability =
   | "filter.scope"
   | "sort.updated"
   | "sort.created"
+  | "sort.recommended"
   | "icons";

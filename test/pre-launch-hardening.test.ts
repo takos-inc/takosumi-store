@@ -34,6 +34,12 @@ import {
   pruneStaleReportRateLimits,
   reserveReportRateLimit,
 } from "../src/backend/db/reports-store.ts";
+import {
+  pruneStaleSignalDaily,
+  pruneStaleSignalDedup,
+  pruneStaleSignalRateLimits,
+  reserveSignalRateLimit,
+} from "../src/backend/db/signals-store.ts";
 import { listings, sessions } from "../src/backend/db/schema.ts";
 import { TEST_LISTINGS } from "./fixtures/listings.ts";
 import {
@@ -430,14 +436,44 @@ describe("scheduled cron garbage collection and wrangler config", () => {
         staleBucketTime,
         5,
       );
+      await reserveSignalRateLimit(
+        db,
+        `stale-viewer-${i}`,
+        staleBucketTime,
+        60,
+      );
     }
     await reserveReportRateLimit(db, "fresh-reporter", base, 5);
+    await reserveSignalRateLimit(db, "fresh-viewer", base, 60);
+
+    // 3 stale signal daily rows (>45 UTC days old) + 1 fresh daily row.
+    await db.run(sql`
+      INSERT INTO listing_signal_daily (listing_id, day_utc, views, install_starts)
+      VALUES
+        ('takos/takos', '2026-10-25', 5, 1),
+        ('takos/takos', '2026-10-20', 3, 0),
+        ('takos/yurucommu', '2026-10-01', 2, 1),
+        ('takos/takos', '2026-12-01', 10, 4)
+    `);
+
+    // 3 stale signal dedup rows (>2 UTC days old) + 1 fresh dedup row.
+    await db.run(sql`
+      INSERT INTO listing_signal_dedup (dedup_key, day_utc)
+      VALUES
+        ('stale-dedup-0', '2026-12-07'),
+        ('stale-dedup-1', '2026-12-06'),
+        ('stale-dedup-2', '2026-12-01'),
+        ('fresh-dedup', '2026-12-10')
+    `);
 
     // Bounded pass with limit=2 removes strictly 2 per table.
     const firstPass = await runScheduledCleanup(db, base, 2);
     expect(firstPass).toEqual({
       prunedSessions: 2,
       prunedReportRateLimits: 2,
+      prunedSignalDaily: 2,
+      prunedSignalDedup: 2,
+      prunedSignalRateLimits: 2,
     });
 
     // Second pass drains the remaining 1 expired row per table and preserves live rows.
@@ -445,11 +481,17 @@ describe("scheduled cron garbage collection and wrangler config", () => {
     expect(secondPass).toEqual({
       prunedSessions: 1,
       prunedReportRateLimits: 1,
+      prunedSignalDaily: 1,
+      prunedSignalDedup: 1,
+      prunedSignalRateLimits: 1,
     });
 
     // Third pass is a clean no-op.
     expect(await pruneExpiredSessions(db, base, 500)).toBe(0);
     expect(await pruneStaleReportRateLimits(db, base, 500)).toBe(0);
+    expect(await pruneStaleSignalDaily(db, base, 500)).toBe(0);
+    expect(await pruneStaleSignalDedup(db, base, 500)).toBe(0);
+    expect(await pruneStaleSignalRateLimits(db, base, 500)).toBe(0);
 
     const remainingSessions = await db.select().from(sessions);
     expect(remainingSessions).toHaveLength(1);
@@ -465,6 +507,21 @@ describe("scheduled cron garbage collection and wrangler config", () => {
       sql`SELECT count(*) AS count FROM report_rate_limits`,
     );
     expect(Number(remainingBuckets[0]?.count ?? 0)).toBe(1);
+
+    const remainingDaily = await db.all<{ count: number }>(
+      sql`SELECT count(*) AS count FROM listing_signal_daily`,
+    );
+    expect(Number(remainingDaily[0]?.count ?? 0)).toBe(1);
+
+    const remainingDedup = await db.all<{ count: number }>(
+      sql`SELECT count(*) AS count FROM listing_signal_dedup`,
+    );
+    expect(Number(remainingDedup[0]?.count ?? 0)).toBe(1);
+
+    const remainingSignalBuckets = await db.all<{ count: number }>(
+      sql`SELECT count(*) AS count FROM listing_signal_rate_limits`,
+    );
+    expect(Number(remainingSignalBuckets[0]?.count ?? 0)).toBe(1);
   });
 
   test("wrangler.toml enables observability and hourly cron cleanup", () => {

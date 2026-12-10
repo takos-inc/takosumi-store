@@ -7,6 +7,11 @@ import type { Env, Variables } from "./types.ts";
 import { createD1Db, type StoreDb } from "./db/client.ts";
 import { listSitemapEntries } from "./db/listings-store.ts";
 import { pruneStaleReportRateLimits } from "./db/reports-store.ts";
+import {
+  pruneStaleSignalDaily,
+  pruneStaleSignalDedup,
+  pruneStaleSignalRateLimits,
+} from "./db/signals-store.ts";
 import { isBackendPath } from "./lib/backend-paths.ts";
 import {
   defaultResolveDb,
@@ -20,9 +25,12 @@ import {
   tcsErrorResponse,
   type TcsContext,
 } from "./lib/http.ts";
-import { readCors } from "./lib/cors.ts";
+import { readCors, signalEventsCors } from "./lib/cors.ts";
 import { pruneExpiredSessions } from "./lib/session.ts";
-import { createReadRoutes } from "./routes/spec-read.ts";
+import {
+  createReadRoutes,
+  type ReadRoutesOptions,
+} from "./routes/spec-read.ts";
 import { createAccountRoutes } from "./routes/account.ts";
 import { createPublishRoutes } from "./routes/publish.ts";
 import { createModerationRoutes } from "./routes/moderation.ts";
@@ -131,7 +139,10 @@ function isSameOriginMutationAllowed(c: TcsContext): boolean {
   return false;
 }
 
-export function buildApp(resolveDb: DbResolver = defaultResolveDb): StoreApp {
+export function buildApp(
+  resolveDb: DbResolver = defaultResolveDb,
+  opts: ReadRoutesOptions = {},
+): StoreApp {
   const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 
   // Stamp a request id and apply baseline security headers to every response
@@ -255,7 +266,10 @@ export function buildApp(resolveDb: DbResolver = defaultResolveDb): StoreApp {
     });
   });
 
-  // Public read surface allows any origin (lets embedded dashboards fetch it).
+  // Public read surface + cross-origin engagement signal ingestion allow any
+  // origin so embedded dashboards (e.g. app.takosumi.com) can fetch listings
+  // and emit anonymous view / install_start events.
+  app.use("/tcs/v2/listings/:scope/:slug/events", signalEventsCors);
   app.use("/tcs/*", readCors);
   app.use("/.well-known/tcs", readCors);
 
@@ -280,7 +294,7 @@ export function buildApp(resolveDb: DbResolver = defaultResolveDb): StoreApp {
   app.use("/moderation/*", sameOrigin);
   app.use("/account/*", sameOrigin);
 
-  app.route("/", createReadRoutes(resolveDb));
+  app.route("/", createReadRoutes(resolveDb, opts));
   app.route("/", createAccountRoutes(resolveDb));
   app.route("/", createPublishRoutes(resolveDb));
   app.route("/", createModerationRoutes(resolveDb));
@@ -306,12 +320,33 @@ export async function runScheduledCleanup(
   db: StoreDb,
   now: Date = new Date(),
   limit = CRON_PRUNE_LIMIT,
-): Promise<{ prunedSessions: number; prunedReportRateLimits: number }> {
-  const [prunedSessions, prunedReportRateLimits] = await Promise.all([
+): Promise<{
+  prunedSessions: number;
+  prunedReportRateLimits: number;
+  prunedSignalDaily: number;
+  prunedSignalDedup: number;
+  prunedSignalRateLimits: number;
+}> {
+  const [
+    prunedSessions,
+    prunedReportRateLimits,
+    prunedSignalDaily,
+    prunedSignalDedup,
+    prunedSignalRateLimits,
+  ] = await Promise.all([
     pruneExpiredSessions(db, now, limit),
     pruneStaleReportRateLimits(db, now, limit),
+    pruneStaleSignalDaily(db, now, limit),
+    pruneStaleSignalDedup(db, now, limit),
+    pruneStaleSignalRateLimits(db, now, limit),
   ]);
-  return { prunedSessions, prunedReportRateLimits };
+  return {
+    prunedSessions,
+    prunedReportRateLimits,
+    prunedSignalDaily,
+    prunedSignalDedup,
+    prunedSignalRateLimits,
+  };
 }
 
 export async function scheduled(
