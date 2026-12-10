@@ -34,10 +34,14 @@ describe("Store deploy entrypoint", () => {
     const worker = contract.surfaces.find(
       (entry) => entry.surface === "takosumi-store-worker",
     );
+    const stagingCode = contract.surfaces.find(
+      (entry) => entry.surface === "takosumi-store-staging-code",
+    );
     const schema = contract.surfaces.find(
       (entry) => entry.surface === "takosumi-store-schema-current",
     );
     expect(worker?.triggers).toEqual([]);
+    expect(stagingCode?.triggers).toEqual([]);
     expect(schema?.triggers).toEqual(["irreversible", "authority"]);
   });
 
