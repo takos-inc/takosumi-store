@@ -1,102 +1,49 @@
 # Takosumi Store
 
-A self-hostable catalog for **Takos Capsules** (installable apps / OpenTofu
-modules). It exposes a **simple open HTTP/JSON read API**
-(`spec/`, "TCS") that the takos / takosumi clients consume — users browse and
-install Capsules from inside those apps rather than visiting the store site
-directly. The store's own site is mainly for browsing its catalog and
-registering (publishing) listings.
+A self-hostable catalog for Takosumi apps (OpenTofu modules). It exposes an open HTTP/JSON read API (`spec/`, "TCS") consumed by Takosumi and Takos clients, plus a web UI for browsing listings and publishing new ones.
 
-## What it gives you
+## Architecture
 
-- **Read API:** TCS 2.0 is the canonical surface:
-  `GET /tcs/v2/listings`,
-  `GET /tcs/v2/listings/{scope}/{slug}`, and `GET /tcs/v2/server-info`.
-  The v1 routes and `/.well-known/tcs` remain explicit read-only compatibility
-  adapters. Responses use the TCS error envelope and keyset cursor
-  pagination, with CORS open for cross-origin clients. See
-  [docs/SPEC-v2.md](docs/SPEC-v2.md).
-- **Publishing:** account-based registration ("Sign in with Takosumi Accounts"
-  OIDC), moderation, and an install handoff that deep-links into a Takos
-  `/install` flow.
-- **Trust model:** server-selection trust. A Listing presents a repository; it
-  does not pin or approve a release. The installer selects a tag/commit, reviews
-  the OpenTofu plan, and applies its own policy checks. No publisher signatures
-  exist in v1.
+- **Stack:** Cloudflare Worker, Hono backend, Solid/Vite SPA, Drizzle/D1, Bun tooling. The Worker serves both the SPA and API on one origin.
+- **Read API (TCS 2.0):** `GET /tcs/v2/listings`, `GET /tcs/v2/listings/{scope}/{slug}`, `GET /tcs/v2/listings/{scope}/{slug}/readme`, and `GET /tcs/v2/server-info` (keyset pagination, open CORS, TCS error envelope). Legacy `/tcs/v1` and `/.well-known/tcs` routes remain explicit read-only compatibility adapters. See [docs/SPEC-v2.md](docs/SPEC-v2.md).
+- **Publishing:** Account-based registration via Takosumi Accounts OIDC, moderation controls, and install handoff links into a Takosumi `/new` or `/install` flow.
+- **Trust model:** server-selection trust. A listing advertises a repository; it does not pin or approve a release. The installer selects a ref or commit, reviews the OpenTofu plan, and enforces its own policy checks.
 
-The canonical v2 Listing is a repository URL `{ source: { git } }` plus
-bilingual presentation metadata and generic browse facets. It is deliberately
-not an install manifest, input schema, output projection, or version lock. The
-legacy v1 wire schema retains `{ git, path }` only for compatibility. The wire
-schema is owned and re-declared here; the Store does not import
-`takosumi-contract`.
+## Boundaries
 
-Repository metadata has two separate boundaries:
+The canonical v2 listing is a repository URL `{ source: { git } }` (plus an optional reviewed module `path`) with presentation metadata and browse facets. It is not an install manifest, input schema, output projection, or version lock. The legacy v1 wire schema retains `{ git, path }` only for compatibility. The Store owns its wire schema and does not import `takosumi-contract`.
 
-- `.well-known/tcs.json` is optional Store indexing input for browse
-  presentation such as a repository-relative icon. It cannot declare setup or
-  execution behavior.
-- `.well-known/takosumi.json` is an optional, installer-owned Takosumi install
-  UX proposal. The Store does not read, validate, persist, return, merge, or
-  override it. Takosumi may consume it from the selected immutable source
-  snapshot; TCS 2.0 hands off only `{ git }` and a suggested name.
+Repository metadata follows two separate boundaries:
 
-## How it is built
+- `.well-known/tcs.json` is optional Store indexing input for browse presentation (such as a repository-relative icon). It cannot declare setup or execution behavior.
+- `.well-known/takosumi.json` is an optional, installer-owned Takosumi manifest. The Store does not read, validate, persist, return, merge, or override it. Takosumi reads it from the selected immutable source snapshot.
 
-Cloudflare Worker + Hono backend + Solid/Vite SPA + Drizzle/D1, bun tooling.
-The worker serves the SPA and the API on one origin.
-
-## Getting started
+## Local Development
 
 ```bash
 bun install
-bun run check     # tsc --noEmit
-bun test          # spec validators + store + read-api
-bun run build     # vite build → ./dist
+bun run check     # format, typecheck, tests, web build
 bun run dev       # wrangler dev (local D1)
 ```
 
-## Status and versioning
+## Deployment
 
-- [x] M0 scaffold
-- [x] M1 spec + read API + seed listings
-- [x] M2 site UI + client-side aggregation
-- [x] M3 accounts + publish + moderation
-- [x] M4 install handoff
-- [x] M5 guarded self-host and official deploy path
-
-Takosumi Store has its own semver stream. Release tags and published artifacts
-are immutable: changed bytes require a new version. The official target is
-deployed by this repository's own entrypoint:
+This repository deploys as a guarded Cloudflare Worker, not an OpenTofu Capsule (there is no `outputs.tf`). Official deployments use:
 
 ```bash
-bun run deploy
+bun run deploy -- takosumi-store-worker
 ```
 
-Docs: the canonical TCS 2.0 open read spec is in
-[`docs/SPEC-v2.md`](docs/SPEC-v2.md); the v1 compatibility contract is in
-[`docs/SPEC.md`](docs/SPEC.md); self-hosting is in [`docs/deploy.md`](docs/deploy.md).
+The official read deployment is served at `https://store.takosumi.com` (read-only unless Takosumi Accounts OIDC settings and `SESSION_HASH_SALT` are configured). Production resource IDs, hostnames, and OIDC secrets are operator-owned and stay outside this repository.
 
-This repository does not currently ship a deployable OpenTofu module. It must
-therefore not be listed as an installable Capsule. The supported deployment
-surface is the guarded Worker flow documented below; a future Capsule requires
-real resource and artifact provisioning before an OpenTofu output is added.
+## Documentation
 
-Official read deployment:
-
-```text
-https://store.takosumi.com
-```
-
-The official deployment is currently read-only unless Takosumi Accounts OIDC
-settings and `SESSION_HASH_SALT` are provided. Realized production resource IDs,
-hostnames, and OIDC settings are operator-owned and are not stored in this
-repository.
+- [TCS 2.0 Specification](docs/SPEC-v2.md): canonical open read API
+- [TCS 1.0 Compatibility](docs/SPEC.md): legacy `/tcs/v1` adapter contract
+- [Deployment Guide](docs/deploy.md): self-hosting, operator releases, and D1 migrations
+- [Release Safety](docs/release-safety.md): release gates and schema transition rules
+- [Security Policy](SECURITY.md): private vulnerability disclosure
 
 ## License
 
-The Store implementation is licensed under AGPL-3.0-only. The portable TCS
-contract in [`spec/`](spec/) is MIT licensed. Bundled font notices and the
-SIL Open Font License are shipped in
-[`web/public/THIRD_PARTY_NOTICES.txt`](web/public/THIRD_PARTY_NOTICES.txt) and
-copied into every web build.
+The Store implementation is licensed under [AGPL-3.0-only](LICENSE). The portable TCS contract in [`spec/`](spec/) is MIT licensed. Bundled font notices are shipped in [`web/public/THIRD_PARTY_NOTICES.txt`](web/public/THIRD_PARTY_NOTICES.txt).
