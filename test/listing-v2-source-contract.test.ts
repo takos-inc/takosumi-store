@@ -16,15 +16,15 @@ describe("TCS 2.0 source fixtures", () => {
 
 test("v2 identity stays the canonical Git URL, not a module path", () => {
   const source = parseTcsV2ListingSource({
-    git: "https://github.com/tako0614/takos.git/",
+    git: "https://github.com/takos-inc/takos.git/",
     path: "deploy/opentofu/cloudflare",
   });
   expect(source).toEqual({
-    git: "https://github.com/tako0614/takos",
+    git: "https://github.com/takos-inc/takos",
     path: "deploy/opentofu/cloudflare",
   });
   expect(tcsV2ListingSourceIdentity(source)).toBe(
-    "https://github.com/tako0614/takos",
+    "https://github.com/takos-inc/takos",
   );
 });
 

@@ -4,11 +4,11 @@ import { listingIdentity } from "../spec/listing.ts";
 describe("listingIdentity", () => {
   test("normalizes host case, trailing .git and slashes", () => {
     const a = listingIdentity({
-      git: "https://GitHub.com/tako0614/yurucommu.git/",
+      git: "https://GitHub.com/takos-inc/yurucommu.git/",
       path: "./sub/",
     });
     const b = listingIdentity({
-      git: "https://github.com/tako0614/yurucommu",
+      git: "https://github.com/takos-inc/yurucommu",
       path: "sub",
     });
     expect(a).toBe(b);

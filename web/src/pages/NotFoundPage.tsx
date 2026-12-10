@@ -10,7 +10,7 @@ export const NotFoundPage: Component = () => {
   const location = useLocation();
   createEffect(() => {
     void location.pathname;
-    setPageTitle(`${t("notFoundTitle", locale())} — ${t("appName", locale())}`);
+    setPageTitle(`${t("notFoundTitle", locale())} - ${t("appName", locale())}`);
   });
   return (
     <main id="main" tabIndex={-1} class="page not-found">

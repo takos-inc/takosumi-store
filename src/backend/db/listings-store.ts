@@ -1078,3 +1078,27 @@ export async function listOwnedListingsV2(
     status: normalizeListingStatus(row.status),
   }));
 }
+
+export interface SitemapEntry {
+  readonly scope: string;
+  readonly slug: string;
+  readonly updatedAt: string;
+}
+
+/** Bounded list of visible listings for `/sitemap.xml` (excludes hidden & in_development). */
+export async function listSitemapEntries(
+  db: StoreDb,
+  limit = 5000,
+): Promise<SitemapEntry[]> {
+  const bounded = Math.max(1, Math.min(50_000, Math.floor(limit)));
+  return (await db
+    .select({
+      scope: listings.scope,
+      slug: listings.slug,
+      updatedAt: listings.updatedAt,
+    })
+    .from(listings)
+    .where(eq(listings.status, "visible"))
+    .orderBy(desc(listings.updatedAt), asc(listings.id))
+    .limit(bounded)) as SitemapEntry[];
+}

@@ -86,7 +86,7 @@ export const ManagePage: Component = () => {
   });
 
   createEffect(() => {
-    setPageTitle(`${t("myListings", locale())} — ${t("appName", locale())}`);
+    setPageTitle(`${t("myListings", locale())} - ${t("appName", locale())}`);
   });
 
   async function run(
@@ -153,7 +153,7 @@ export const ManagePage: Component = () => {
     const target = pendingDelete();
     if (!target) return "";
     const label = pick(target.name, locale());
-    return `${label} (${target.scope}/${target.slug}) — ${t("confirmDelete", locale())}`;
+    return `${label} (${target.scope}/${target.slug}): ${t("confirmDelete", locale())}`;
   };
 
   return (

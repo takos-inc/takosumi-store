@@ -97,7 +97,7 @@ describe("official listing source authority", () => {
     expect(
       officialListingSource(
         {
-          git: "https://github.com/tako0614/takos.git",
+          git: "https://github.com/takos-inc/takos.git",
           path: "deploy/opentofu",
         },
         {
@@ -106,7 +106,7 @@ describe("official listing source authority", () => {
         },
       ),
     ).toEqual({
-      git: "https://github.com/tako0614/takos.git",
+      git: "https://github.com/takos-inc/takos.git",
       path: "deploy/opentofu",
     });
   });
@@ -115,7 +115,7 @@ describe("official listing source authority", () => {
     expect(
       officialListingSource(
         {
-          git: "https://github.com/tako0614/takos-computer.git",
+          git: "https://github.com/takos-inc/takos-computer.git",
           path: ".",
         },
         {
@@ -126,7 +126,7 @@ describe("official listing source authority", () => {
         },
       ),
     ).toEqual({
-      git: "https://github.com/tako0614/takos-computer.git",
+      git: "https://github.com/takos-inc/takos-computer.git",
       path: ".",
     });
   });
@@ -135,7 +135,7 @@ describe("official listing source authority", () => {
     expect(
       officialListingMetadataOverrides(
         {
-          git: "https://github.com/tako0614/yurucommu.git",
+          git: "https://github.com/takos-inc/yurucommu.git",
           path: "deploy/takoform",
         },
         {
@@ -162,7 +162,7 @@ describe("official listing source authority", () => {
     expect(
       officialListingMetadataOverrides(
         {
-          git: "https://github.com/tako0614/takos.git",
+          git: "https://github.com/takos-inc/takos.git",
           path: "deploy/opentofu",
         },
         {

@@ -17,7 +17,7 @@ const listing: Listing = {
   scope: "tako",
   slug: "yurucommu",
   source: {
-    git: "https://github.com/tako0614/yurucommu",
+    git: "https://github.com/takos-inc/yurucommu",
     path: "deploy/takoform",
   },
   kind: "worker",
@@ -38,7 +38,7 @@ const before = {
   id: "tako/yurucommu",
   scope: "tako",
   slug: "yurucommu",
-  git: "https://github.com/tako0614/yurucommu",
+  git: "https://github.com/takos-inc/yurucommu",
   path: ".",
   kind: "worker",
   surface: "service",
@@ -70,7 +70,7 @@ describe("official listing deploy plan", () => {
       scope: "tako",
       slug: "takos-office",
       source: {
-        git: "https://github.com/tako0614/takos-office",
+        git: "https://github.com/takos-inc/takos-office",
         path: ".",
       },
     };
@@ -79,7 +79,7 @@ describe("official listing deploy plan", () => {
       id: "tako/takos-office",
       scope: "tako",
       slug: "takos-office",
-      git: "https://github.com/tako0614/takos-office",
+      git: "https://github.com/takos-inc/takos-office",
       path: "",
     };
 
@@ -101,7 +101,7 @@ describe("official listing deploy plan", () => {
       publicListingExpectation(rootListing, { ...rootBefore, path: "." })
         .source,
     ).toEqual({
-      git: "https://github.com/tako0614/takos-office",
+      git: "https://github.com/takos-inc/takos-office",
       path: ".",
     });
   });

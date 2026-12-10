@@ -19,7 +19,7 @@
     <meta name="color-scheme" content="dark light" />
     <meta
       name="description"
-      content="install できる Capsule を探す、分散型のアプリストア。"
+      content="Takosumi で追加できるアプリを探す、分散型のアプリストア。"
     />
     <title>Takosumi Store</title>
     <link rel="canonical" href="https://store.takosumi.com/" />
@@ -29,13 +29,13 @@
     <meta property="og:title" content="Takosumi Store" />
     <meta
       property="og:description"
-      content="install できる Capsule を探す、分散型のアプリストア。"
+      content="Takosumi で追加できるアプリを探す、分散型のアプリストア。"
     />
     <meta property="og:url" content="https://store.takosumi.com/" />
     <meta property="og:image" content="https://store.takosumi.com/og.png" />
     <meta
       property="og:image:alt"
-      content="Takosumi Store, catalog for Takos Capsules"
+      content="Takosumi Store, catalog for Takosumi apps"
     />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
@@ -43,27 +43,12 @@
     <meta name="twitter:title" content="Takosumi Store" />
     <meta
       name="twitter:description"
-      content="install できる Capsule を探す、分散型のアプリストア。"
+      content="Takosumi で追加できるアプリを探す、分散型のアプリストア。"
     />
     <meta name="twitter:image" content="https://store.takosumi.com/og.png" />
     <link rel="icon" type="image/png" href="/tako.png" />
     <link rel="apple-touch-icon" href="/tako.png" />
-    <script>
-      (function () {
-        try {
-          var t = localStorage.getItem("tcs.theme");
-          if (t === "light" || t === "dark") {
-            document.documentElement.dataset.theme = t;
-            var c = t === "light" ? "#f7f7f8" : "#0a0a0a";
-            document
-              .querySelectorAll('meta[name="theme-color"]')
-              .forEach(function (m) {
-                m.setAttribute("content", c);
-              });
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

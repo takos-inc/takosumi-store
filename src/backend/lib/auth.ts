@@ -1,5 +1,6 @@
 import type { StoreDb } from "../db/client.ts";
 import { getPublisherById, type Publisher } from "../db/publishers-store.ts";
+import { isSecureRequest } from "./db-context.ts";
 import { lookupSessionPublisherId, parseSessionCookie } from "./session.ts";
 import { jsonError, type TcsContext } from "./http.ts";
 
@@ -13,7 +14,9 @@ export async function currentPublisher(
   c: TcsContext,
   db: StoreDb,
 ): Promise<Publisher | null> {
-  const token = parseSessionCookie(c.req.header("cookie") ?? null);
+  const token = parseSessionCookie(c.req.header("cookie") ?? null, {
+    secure: isSecureRequest(c),
+  });
   if (!token) return null;
   const publisherId = await lookupSessionPublisherId(db, {
     token,

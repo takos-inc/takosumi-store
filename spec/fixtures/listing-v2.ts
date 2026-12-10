@@ -10,33 +10,33 @@ export const TCS_V2_LISTING_SOURCE_FIXTURES: readonly ListingSourceV2Fixture[] =
   [
     {
       name: "canonicalizes a credential-free Git URL",
-      input: { git: "https://GitHub.com/tako0614/takos.git/" },
-      expected: { git: "https://github.com/tako0614/takos" },
+      input: { git: "https://GitHub.com/takos-inc/takos.git/" },
+      expected: { git: "https://github.com/takos-inc/takos" },
     },
     {
       name: "keeps and canonicalizes the module the listing reviewed",
       input: {
-        git: "https://github.com/tako0614/takos",
+        git: "https://github.com/takos-inc/takos",
         path: "deploy/opentofu/cloudflare/",
       },
       expected: {
-        git: "https://github.com/tako0614/takos",
+        git: "https://github.com/takos-inc/takos",
         path: "deploy/opentofu/cloudflare",
       },
     },
     {
       name: "canonicalizes every root module spelling to dot",
-      input: { git: "https://github.com/tako0614/takos", path: "./" },
-      expected: { git: "https://github.com/tako0614/takos", path: "." },
+      input: { git: "https://github.com/takos-inc/takos", path: "./" },
+      expected: { git: "https://github.com/takos-inc/takos", path: "." },
     },
     {
       name: "rejects a module path that escapes the repository",
-      input: { git: "https://github.com/tako0614/takos", path: "../secret" },
+      input: { git: "https://github.com/takos-inc/takos", path: "../secret" },
       expected: undefined,
     },
     {
       name: "rejects refs and install configuration",
-      input: { git: "https://github.com/tako0614/takos", ref: "main" },
+      input: { git: "https://github.com/takos-inc/takos", ref: "main" },
       expected: undefined,
     },
     {

@@ -26,7 +26,7 @@ import {
 } from "../lib/oidc-state.ts";
 import {
   buildSessionCookie,
-  clearSessionCookie,
+  clearSessionCookies,
   createSession,
   deleteSession,
   parseSessionCookie,
@@ -227,11 +227,16 @@ export function createAccountRoutes(
   });
 
   app.post("/account/logout", async (c: TcsContext) => {
-    const token = parseSessionCookie(c.req.header("cookie") ?? null);
+    const secure = isSecureRequest(c);
+    const token = parseSessionCookie(c.req.header("cookie") ?? null, {
+      secure,
+    });
     if (token) {
       await deleteSession(resolveDb(c), { token, salt: sessionSalt(c) });
     }
-    c.header("Set-Cookie", clearSessionCookie({ secure: isSecureRequest(c) }));
+    for (const cookie of clearSessionCookies({ secure })) {
+      c.header("Set-Cookie", cookie, { append: true });
+    }
     return c.json({ ok: true });
   });
 

@@ -1,0 +1,26 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 64 64"
+  role="img"
+  aria-label="Edge Counter"
+>
+  <rect width="64" height="64" rx="14" fill="#0a0a0b" />
+  <rect
+    x="2"
+    y="2"
+    width="60"
+    height="60"
+    rx="12"
+    fill="none"
+    stroke="#27272a"
+    stroke-width="2"
+  />
+  <rect x="13" y="29" width="16" height="4.5" rx="2.25" fill="#ef4444" />
+  <rect x="18.75" y="23.25" width="4.5" height="16" rx="2.25" fill="#ef4444" />
+  <path
+    d="M36 22.5L43.5 18V46H38.5V24.6L36 26.2V22.5Z"
+    fill="#fafafa"
+  />
+  <rect x="34.5" y="42.5" width="14" height="4" rx="2" fill="#fafafa" />
+  <circle cx="51" cy="14" r="3.5" fill="#ef4444" />
+</svg>

@@ -86,7 +86,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
       name: t("Edge Counter（スターター）", "Edge Counter (Starter)"),
       description: t(
         "Takoserver の無料枠ですぐ試せる、KV カウンター付きの最小 Edge アプリです。",
-        "A minimal portable Edge Worker with a persistent KV counter — ready to try on Takoserver's free tier.",
+        "A minimal portable Edge Worker with a persistent KV counter, ready to try on Takoserver's free tier.",
       ),
       badge: t("すぐ試せる", "Quick start"),
     },

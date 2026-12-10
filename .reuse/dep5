@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: takosumi-store
-Source: https://github.com/tako0614/takosumi-store
+Source: https://github.com/takos-inc/takosumi-store
 
 Files: *
 Copyright: 2026 Takos Contributors

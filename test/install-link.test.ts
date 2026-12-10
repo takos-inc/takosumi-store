@@ -123,7 +123,7 @@ describe("install-link", () => {
       scope: "tako",
       slug: "yurucommu",
       source: {
-        git: "https://github.com/tako0614/yurucommu.git",
+        git: "https://github.com/takos-inc/yurucommu.git",
         path: "deploy/takoform",
       },
     };

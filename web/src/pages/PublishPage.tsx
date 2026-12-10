@@ -251,7 +251,7 @@ export const PublishPage: Component = () => {
       ? t("editApp", locale())
       : t("publishApp", locale());
     setPageTitle(
-      `${heading} — ${t("appName", locale())}`,
+      `${heading} - ${t("appName", locale())}`,
       !accountLoaded() || editLoading(),
     );
   });

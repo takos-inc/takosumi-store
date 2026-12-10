@@ -295,10 +295,15 @@ test("same browser completes verified PKCE/nonce login once and clears only its 
             v.includes("Max-Age=0"),
         ),
     ).toBe(true);
-    const session = response.headers
+    const sessionCookieHeader = response.headers
       .getSetCookie()
-      .find((v) => v.startsWith("tcs_session="))!
-      .split(";", 1)[0]!;
+      .find((v) => v.startsWith("__Host-tcs_session="))!;
+    expect(sessionCookieHeader).toContain("HttpOnly");
+    expect(sessionCookieHeader).toContain("Secure");
+    expect(sessionCookieHeader).toContain("SameSite=Lax");
+    expect(sessionCookieHeader).toContain("Path=/");
+    expect(sessionCookieHeader).not.toContain("Domain=");
+    const session = sessionCookieHeader.split(";", 1)[0]!;
     const me = await h.app.fetch(
       new Request("https://store.test/account/me", {
         headers: { cookie: session },

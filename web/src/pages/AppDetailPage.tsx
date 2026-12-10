@@ -26,6 +26,10 @@ import { homeBase } from "../lib/servers.ts";
 import { renderMarkdown } from "../lib/markdown.ts";
 import { setPageTitle } from "../lib/nav-history.ts";
 import { safeRepoUrl } from "../lib/takos-origin.ts";
+import {
+  MAX_REPORT_REASON_CHARS,
+  submitListingReport,
+} from "../lib/moderation-client.ts";
 import { BackLink } from "../components/BackLink.tsx";
 import { IconTile } from "../components/IconTile.tsx";
 import { InstallPanel } from "../components/InstallPanel.tsx";
@@ -114,7 +118,7 @@ export const AppDetailPage: Component = () => {
           ? t("errorTitle", loc)
           : "";
     setPageTitle(
-      label ? `${label} — ${t("appName", loc)}` : t("appName", loc),
+      label ? `${label} - ${t("appName", loc)}` : t("appName", loc),
       resolving(),
     );
   });
@@ -134,7 +138,23 @@ export const AppDetailPage: Component = () => {
   const [gitCopyStatus, setGitCopyStatus] = createSignal<
     "" | "copied" | "failed"
   >("");
+  const [reportOpen, setReportOpen] = createSignal(false);
+  const [reportReason, setReportReason] = createSignal("");
+  const [reportSubmitting, setReportSubmitting] = createSignal(false);
+  const [reportFeedback, setReportFeedback] = createSignal<{
+    kind: "ok" | "error";
+    key:
+      | "reportReasonRequired"
+      | "reportReasonTooLong"
+      | "reportSubmitted"
+      | "reportDeduplicated"
+      | "reportRateLimited"
+      | "reportUnavailable"
+      | "reportFailed";
+  } | null>(null);
   let mdRef: HTMLDivElement | undefined;
+  let reportInputRef: HTMLTextAreaElement | undefined;
+  let reportTriggerRef: HTMLButtonElement | undefined;
   let gitCopyTimer: ReturnType<typeof setTimeout> | undefined;
   let pageDisposed = false;
 
@@ -149,7 +169,69 @@ export const AppDetailPage: Component = () => {
   createEffect(() => {
     void id();
     clearGitCopyStatus();
+    setReportOpen(false);
+    setReportReason("");
+    setReportSubmitting(false);
+    setReportFeedback(null);
   });
+
+  const openReportForm = () => {
+    setReportFeedback(null);
+    setReportOpen(true);
+    queueMicrotask(() => reportInputRef?.focus());
+  };
+
+  const closeReportForm = () => {
+    setReportOpen(false);
+    setReportFeedback(null);
+    queueMicrotask(() => reportTriggerRef?.focus());
+  };
+
+  const onSubmitReport = async (e: Event) => {
+    e.preventDefault();
+    const targetListing = listing();
+    if (!targetListing || reportSubmitting()) return;
+    const normalized = reportReason().trim().replace(/\s+/gu, " ");
+    if (!normalized) {
+      setReportFeedback({ kind: "error", key: "reportReasonRequired" });
+      queueMicrotask(() => reportInputRef?.focus());
+      return;
+    }
+    if (normalized.length > MAX_REPORT_REASON_CHARS) {
+      setReportFeedback({ kind: "error", key: "reportReasonTooLong" });
+      queueMicrotask(() => reportInputRef?.focus());
+      return;
+    }
+    const targetId = targetListing.id;
+    setReportSubmitting(true);
+    setReportFeedback(null);
+    try {
+      const outcome = await submitListingReport(targetId, normalized);
+      if (pageDisposed || id() !== targetId) return;
+      if (outcome.ok) {
+        setReportReason("");
+        setReportOpen(false);
+        setReportFeedback({
+          kind: "ok",
+          key: outcome.deduplicated ? "reportDeduplicated" : "reportSubmitted",
+        });
+        return;
+      }
+      if (outcome.reason === "rate_limited") {
+        setReportFeedback({ kind: "error", key: "reportRateLimited" });
+      } else if (outcome.reason === "unavailable") {
+        setReportFeedback({ kind: "error", key: "reportUnavailable" });
+      } else if (outcome.reason === "invalid") {
+        setReportFeedback({ kind: "error", key: "reportReasonTooLong" });
+      } else {
+        setReportFeedback({ kind: "error", key: "reportFailed" });
+      }
+    } finally {
+      if (!pageDisposed && id() === targetId) {
+        setReportSubmitting(false);
+      }
+    }
+  };
 
   onCleanup(() => {
     pageDisposed = true;
@@ -489,6 +571,113 @@ export const AppDetailPage: Component = () => {
                   </ul>
                 </section>
               </Show>
+
+              <section class="detail-section detail-report">
+                <Show
+                  when={reportOpen()}
+                  fallback={
+                    <div class="report-trigger-row">
+                      <button
+                        ref={reportTriggerRef}
+                        type="button"
+                        class="btn btn-ghost btn-sm report-trigger"
+                        aria-expanded="false"
+                        onClick={openReportForm}
+                      >
+                        {t("reportListing", locale())}
+                      </button>
+                    </div>
+                  }
+                >
+                  <form
+                    class="report-card form"
+                    onSubmit={(e) => void onSubmitReport(e)}
+                    noValidate
+                    onKeyDown={(e) => {
+                      if (e.isComposing || e.keyCode === 229) return;
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        closeReportForm();
+                      }
+                    }}
+                  >
+                    <div class="report-head">
+                      <h2 class="report-title">
+                        {t("reportListingTitle", locale())}
+                      </h2>
+                      <span class="report-count mono muted">
+                        {reportReason().trim().replace(/\s+/gu, " ").length}/
+                        {MAX_REPORT_REASON_CHARS}
+                      </span>
+                    </div>
+                    <label class="field" for="report-reason">
+                      <span>{t("reportReasonLabel", locale())}</span>
+                      <textarea
+                        ref={reportInputRef}
+                        id="report-reason"
+                        rows={3}
+                        maxLength={MAX_REPORT_REASON_CHARS}
+                        value={reportReason()}
+                        placeholder={t("reportReasonPlaceholder", locale())}
+                        aria-invalid={
+                          reportFeedback()?.kind === "error" || undefined
+                        }
+                        onInput={(e) => {
+                          setReportReason(e.currentTarget.value);
+                          if (reportFeedback()?.kind === "error") {
+                            setReportFeedback(null);
+                          }
+                        }}
+                      />
+                    </label>
+                    <Show
+                      when={
+                        reportFeedback()?.kind === "error"
+                          ? reportFeedback()
+                          : undefined
+                      }
+                    >
+                      {(fb) => (
+                        <p class="field-error" role="alert">
+                          {t(fb().key, locale())}
+                        </p>
+                      )}
+                    </Show>
+                    <div class="report-actions">
+                      <button
+                        type="submit"
+                        class="btn btn-secondary btn-sm"
+                        disabled={reportSubmitting()}
+                      >
+                        {reportSubmitting()
+                          ? t("reportSubmitting", locale())
+                          : t("reportSubmit", locale())}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        disabled={reportSubmitting()}
+                        onClick={closeReportForm}
+                      >
+                        {t("cancel", locale())}
+                      </button>
+                    </div>
+                  </form>
+                </Show>
+                <Show
+                  when={
+                    reportFeedback()?.kind === "ok"
+                      ? reportFeedback()
+                      : undefined
+                  }
+                >
+                  {(fb) => (
+                    <p class="report-feedback-ok" role="status">
+                      {t(fb().key, locale())}
+                    </p>
+                  )}
+                </Show>
+              </section>
             </>
           )}
         </Show>

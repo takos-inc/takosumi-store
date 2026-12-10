@@ -3,6 +3,7 @@ import type { StoreDb } from "./client.ts";
 import { reports, type ReportRow } from "./schema.ts";
 
 const MAX_OPEN_REPORTS_PER_LISTING = 100;
+export const REPORT_RATE_LIMIT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export async function createReport(
   db: StoreDb,
@@ -71,7 +72,7 @@ export async function reserveReportRateLimit(
 ): Promise<boolean> {
   const bucketStart = `${now.toISOString().slice(0, 13)}:00:00.000Z`;
   const retentionCutoff = new Date(
-    now.getTime() - 24 * 60 * 60 * 1000,
+    now.getTime() - REPORT_RATE_LIMIT_RETENTION_MS,
   ).toISOString();
   await db.run(sql`
     DELETE FROM report_rate_limits
@@ -120,4 +121,26 @@ export async function resolveReport(db: StoreDb, id: string): Promise<boolean> {
     .where(and(eq(reports.id, id), eq(reports.status, "open")))
     .returning({ id: reports.id });
   return rows.length > 0;
+}
+
+/** Prune stale fixed-window report rate-limit buckets in bounded D1-safe batches. */
+export async function pruneStaleReportRateLimits(
+  db: StoreDb,
+  now: Date,
+  limit = 500,
+): Promise<number> {
+  const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  const cutoff = new Date(
+    now.getTime() - REPORT_RATE_LIMIT_RETENTION_MS,
+  ).toISOString();
+  const deleted = await db.all<{ reporter_key: string }>(sql`
+    DELETE FROM report_rate_limits
+    WHERE rowid IN (
+      SELECT rowid FROM report_rate_limits
+      WHERE bucket_start < ${cutoff}
+      LIMIT ${boundedLimit}
+    )
+    RETURNING reporter_key
+  `);
+  return deleted.length;
 }

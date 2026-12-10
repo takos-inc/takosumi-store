@@ -344,6 +344,48 @@ const S = {
     ja: "このストアは現在 読み取り専用です。",
     en: "This store is currently read-only.",
   },
+  // footer & moderation report
+  footerNav: { ja: "フッターリンク", en: "Footer links" },
+  footerTerms: { ja: "利用規約", en: "Terms" },
+  footerPrivacy: { ja: "プライバシーポリシー", en: "Privacy" },
+  footerSupport: { ja: "サポート", en: "Support" },
+  reportListing: { ja: "このアプリを報告", en: "Report this app" },
+  reportListingTitle: { ja: "問題を報告", en: "Report an issue" },
+  reportReasonLabel: { ja: "報告内容", en: "Reason" },
+  reportReasonPlaceholder: {
+    ja: "壊れたリポジトリ、スパム、不正利用などの詳細を入力してください。",
+    en: "Describe the issue (broken repository, spam, abuse, or security concern).",
+  },
+  reportReasonRequired: {
+    ja: "報告内容を入力してください。",
+    en: "Please enter a reason for your report.",
+  },
+  reportReasonTooLong: {
+    ja: "報告内容は 1000 文字以内で入力してください。",
+    en: "Report reason must be 1000 characters or fewer.",
+  },
+  reportSubmit: { ja: "報告を送信", en: "Submit report" },
+  reportSubmitting: { ja: "送信中…", en: "Submitting…" },
+  reportSubmitted: {
+    ja: "ご報告ありがとうございます。内容を確認します。",
+    en: "Thank you for reporting. We will review this listing.",
+  },
+  reportDeduplicated: {
+    ja: "同じ内容の報告はすでに受け付けています。",
+    en: "We have already received this report.",
+  },
+  reportRateLimited: {
+    ja: "報告の送信上限に達しました。しばらく経ってから再度お試しください。",
+    en: "You have reached the report rate limit. Please try again later.",
+  },
+  reportUnavailable: {
+    ja: "現在、報告機能を利用できません。サポートからご連絡ください。",
+    en: "Reporting is currently unavailable. Please contact Support.",
+  },
+  reportFailed: {
+    ja: "報告を送信できませんでした。時間をおいて再度お試しください。",
+    en: "Couldn’t submit the report. Please try again.",
+  },
 } satisfies Record<string, Dict>;
 
 export type StringKey = keyof typeof S;
@@ -353,7 +395,7 @@ export function t(key: StringKey, locale: Locale): string {
 
 export const SORTS: readonly ListSort[] = ["updated", "name"];
 
-/** Human label for a Capsule kind. */
+/** Human label for a listing kind. */
 export function kindLabel(kind: ListingKind, locale: Locale): string {
   const map: Record<ListingKind, Dict> = {
     worker: { ja: "Webアプリ", en: "Web app" },
@@ -367,6 +409,7 @@ export function kindLabel(kind: ListingKind, locale: Locale): string {
 const CATEGORY_LABELS: Record<string, Dict> = {
   workspace: { ja: "ワークスペース", en: "Workspace" },
   social: { ja: "ソーシャル", en: "Social" },
+  community: { ja: "コミュニティ", en: "Community" },
   productivity: { ja: "仕事効率化", en: "Productivity" },
   tools: { ja: "ツール", en: "Tools" },
   storage: { ja: "ストレージ", en: "Storage" },
@@ -389,6 +432,7 @@ const TAG_PROPER_NAMES: Readonly<Record<string, string>> = {
   dns: "DNS",
   git: "Git",
   http: "HTTP",
+  kv: "KV",
   oidc: "OIDC",
   oss: "OSS",
   sns: "SNS",

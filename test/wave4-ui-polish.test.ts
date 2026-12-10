@@ -170,7 +170,7 @@ describe("aggregate loadMore transient failure cursor preservation", () => {
       id: `takos/${slug}`,
       scope: "takos",
       slug,
-      source: { git: `https://github.com/tako0614/${slug}.git` },
+      source: { git: `https://github.com/takos-inc/${slug}.git` },
       category: "tools",
       tags: ["tools"],
       suggestedName: slug,

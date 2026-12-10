@@ -101,7 +101,7 @@ describe("listings store", () => {
 
   test("getListingById round-trips a full listing; unknown → null", async () => {
     const got = await getListingById(db, "takos/yurucommu");
-    expect(got?.source.git).toBe("https://github.com/tako0614/yurucommu");
+    expect(got?.source.git).toBe("https://github.com/takos-inc/yurucommu");
     expect(got?.source.path).toBe("deploy/takoform");
     expect(got?.provider).toBe("takoform");
     expect(got?.publisher?.handle).toBe("takos");

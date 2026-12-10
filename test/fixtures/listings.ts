@@ -49,7 +49,7 @@ function app(
 export const TEST_LISTINGS: readonly Listing[] = [
   app("takos", 60, {
     source: {
-      git: "https://github.com/tako0614/takos.git",
+      git: "https://github.com/takos-inc/takos.git",
       path: "deploy/opentofu/cloudflare",
     },
     category: "workspace",
@@ -63,7 +63,7 @@ export const TEST_LISTINGS: readonly Listing[] = [
     50,
     {
       source: {
-        git: "https://github.com/tako0614/yurucommu.git",
+        git: "https://github.com/takos-inc/yurucommu.git",
         path: "deploy/takoform",
       },
       category: "social",
@@ -79,7 +79,7 @@ export const TEST_LISTINGS: readonly Listing[] = [
   ),
   app("takos-office", 40, {
     source: {
-      git: "https://github.com/tako0614/takos-office.git",
+      git: "https://github.com/takos-inc/takos-office.git",
       path: ".",
     },
     category: "productivity",
@@ -93,7 +93,7 @@ export const TEST_LISTINGS: readonly Listing[] = [
   }),
   app("takos-computer", 30, {
     source: {
-      git: "https://github.com/tako0614/takos-computer.git",
+      git: "https://github.com/takos-inc/takos-computer.git",
       path: ".",
     },
     category: "tools",

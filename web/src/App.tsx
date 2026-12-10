@@ -10,6 +10,7 @@ import {
 } from "solid-js";
 import { Route, Router, useBeforeLeave, useLocation } from "@solidjs/router";
 import { TopBar } from "./components/TopBar.tsx";
+import { SiteFooter } from "./components/SiteFooter.tsx";
 import { HomePage } from "./pages/HomePage.tsx";
 import { AppDetailPage } from "./pages/AppDetailPage.tsx";
 import { ScopePage } from "./pages/ScopePage.tsx";
@@ -115,6 +116,7 @@ const Layout: ParentComponent = (props) => {
       </a>
       <TopBar />
       {props.children}
+      <SiteFooter />
       <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {routeAnnouncement()}
       </div>

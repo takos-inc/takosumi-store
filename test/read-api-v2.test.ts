@@ -54,11 +54,11 @@ describe("TCS 2.0 read API", () => {
     // listing is still presentation-only.
     expect(page.items.map((item: { source: unknown }) => item.source)).toEqual([
       {
-        git: "https://github.com/tako0614/takos",
+        git: "https://github.com/takos-inc/takos",
         path: "deploy/opentofu/cloudflare",
       },
       {
-        git: "https://github.com/tako0614/yurucommu",
+        git: "https://github.com/takos-inc/yurucommu",
         path: "deploy/takoform",
       },
     ]);
@@ -75,7 +75,7 @@ describe("TCS 2.0 read API", () => {
     expect(res.status).toBe(200);
     const listing = await res.json();
     expect(listing.source).toEqual({
-      git: "https://github.com/tako0614/takos-office",
+      git: "https://github.com/takos-inc/takos-office",
     });
   });
 
@@ -88,7 +88,7 @@ describe("TCS 2.0 read API", () => {
     const reviewed = await get("/tcs/v2/listings/takos/takos-office");
     expect(reviewed.status).toBe(200);
     expect((await reviewed.json()).source).toEqual({
-      git: "https://github.com/tako0614/takos-office",
+      git: "https://github.com/takos-inc/takos-office",
       path: ".",
     });
 
@@ -97,14 +97,14 @@ describe("TCS 2.0 read API", () => {
       (item: { id: string }) => item.id === "takos/takos-office",
     );
     expect(office.source).toEqual({
-      git: "https://github.com/tako0614/takos-office",
+      git: "https://github.com/takos-inc/takos-office",
       path: ".",
     });
 
     const repositoryOnly = await get("/tcs/v2/listings/takos/takos-computer");
     expect(repositoryOnly.status).toBe(200);
     expect((await repositoryOnly.json()).source).toEqual({
-      git: "https://github.com/tako0614/takos-computer",
+      git: "https://github.com/takos-inc/takos-computer",
     });
   });
 
@@ -117,7 +117,7 @@ describe("TCS 2.0 read API", () => {
     expect(detail.status).toBe(200);
     const listing = await detail.json();
     expect(listing.source).toEqual({
-      git: "https://github.com/tako0614/yurucommu",
+      git: "https://github.com/takos-inc/yurucommu",
       path: "deploy/takoform",
     });
     expect(listing).not.toHaveProperty("path");
@@ -125,7 +125,7 @@ describe("TCS 2.0 read API", () => {
     const takosDetail = await get("/tcs/v2/listings/takos/takos");
     expect(takosDetail.status).toBe(200);
     expect((await takosDetail.json()).source).toEqual({
-      git: "https://github.com/tako0614/takos",
+      git: "https://github.com/takos-inc/takos",
       path: "deploy/opentofu/cloudflare",
     });
   });
@@ -328,12 +328,12 @@ describe("TCS 2.0 read API", () => {
       expect(requestedUrls).toHaveLength(2);
       expect(
         kvStore.has(
-          "readme:v2:https://github.com/tako0614/yurucommu#deploy/takoform",
+          "readme:v2:https://github.com/takos-inc/yurucommu#deploy/takoform",
         ),
       ).toBe(true);
       expect(
         kvStore.has(
-          "readme:v2:https://github.com/tako0614/yurucommu#deploy/takoform-edge-v1",
+          "readme:v2:https://github.com/takos-inc/yurucommu#deploy/takoform-edge-v1",
         ),
       ).toBe(true);
     });

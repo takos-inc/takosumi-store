@@ -141,21 +141,21 @@ describe("PublishPage slug derivation and text length validation", () => {
     expect(
       deriveAutoSlug(
         { ja: "にほんごアプリ", en: "にほんごアプリ" },
-        "https://github.com/tako0614/nihongo-app.git",
+        "https://github.com/takos-inc/nihongo-app.git",
       ),
     ).toBe("nihongo-app");
 
     expect(
       deriveAutoSlug(
         { ja: "ゆるこみゅ", en: "Yurucommu" },
-        "https://github.com/tako0614/repo-xyz.git",
+        "https://github.com/takos-inc/repo-xyz.git",
       ),
     ).toBe("yurucommu");
 
     expect(
       deriveAutoSlug(
         { ja: "にほんごアプリ", en: "にほんごアプリ" },
-        "https://github.com/tako0614/アプリ.git",
+        "https://github.com/takos-inc/アプリ.git",
       ),
     ).toBe("");
 

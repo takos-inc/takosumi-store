@@ -33,5 +33,5 @@ export async function login(
     salt: TEST_SALT,
     now,
   });
-  return { publisherId: publisher.id, cookie: `tcs_session=${token}` };
+  return { publisherId: publisher.id, cookie: `__Host-tcs_session=${token}` };
 }

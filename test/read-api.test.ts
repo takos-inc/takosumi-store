@@ -85,7 +85,7 @@ describe("read api", () => {
     const res = await get("/tcs/v1/listings/takos/yurucommu");
     expect(res.status).toBe(200);
     const listing = await res.json();
-    expect(listing.source.git).toBe("https://github.com/tako0614/yurucommu");
+    expect(listing.source.git).toBe("https://github.com/takos-inc/yurucommu");
     expect(listing.source.path).toBe("deploy/takoform");
     expect(listing.provider).toBe("takoform");
     expect(listing.name.ja).toBe("Yurucommu");
@@ -96,7 +96,7 @@ describe("read api", () => {
     expect(res.status).toBe(200);
     const listing = await res.json();
     expect(listing.source).toEqual({
-      git: "https://github.com/tako0614/takos",
+      git: "https://github.com/takos-inc/takos",
       path: "deploy/opentofu/cloudflare",
     });
   });

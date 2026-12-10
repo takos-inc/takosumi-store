@@ -20,6 +20,7 @@ const BACKEND_EXACT = new Set<string>([
   "/healthz",
   "/readyz",
   "/robots.txt",
+  "/sitemap.xml",
 ]);
 
 export function isBackendPath(pathname: string): boolean {

@@ -47,7 +47,7 @@ export const ScopePage: Component = () => {
   createEffect(() => {
     const label = publisherDisplayName() || params.scope;
     setPageTitle(
-      label ? `${label} — ${t("appName", locale())}` : t("appName", locale()),
+      label ? `${label} - ${t("appName", locale())}` : t("appName", locale()),
       page.loading,
     );
   });
