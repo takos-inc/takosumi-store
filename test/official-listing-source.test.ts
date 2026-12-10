@@ -1,35 +1,58 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { OFFICIAL_SOURCES } from "../scripts/load-official-listings.ts";
 import {
   officialListingMetadataOverrides,
   officialListingSource,
+  type OfficialListing,
 } from "../scripts/official-listing-source.ts";
 
 describe("official listing source authority", () => {
-  test("official listing SQL retains each reviewed root and nested module path", () => {
+  test("official listing SQL retains each reviewed root and nested module path, provider, category, and availability", () => {
+    const manifestOnlyEnv = {
+      ...process.env,
+      TAKOSUMI_STORE_OFFICIAL_METADATA_MODE: "manifest-only",
+      TAKOSUMI_STORE_ICON_REHOST: "",
+      TAKOSUMI_STORE_OFFICIAL_LOCAL_REPO_ROOT: "",
+    };
     const result = spawnSync(
       process.execPath,
       ["scripts/load-official-listings.ts"],
       {
         cwd: process.cwd(),
         encoding: "utf8",
-        env: {
-          ...process.env,
-          TAKOSUMI_STORE_OFFICIAL_METADATA_MODE: "manifest-only",
-          TAKOSUMI_STORE_ICON_REHOST: "",
-          TAKOSUMI_STORE_OFFICIAL_LOCAL_REPO_ROOT: "",
-        },
+        env: manifestOnlyEnv,
       },
     );
     expect(result.status).toBe(0);
 
-    for (const [id, slug, git, path, provider, status] of [
+    const expectedJsonResult = spawnSync(
+      process.execPath,
+      ["scripts/load-official-listings.ts", "--expected-json"],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env: manifestOnlyEnv,
+      },
+    );
+    expect(expectedJsonResult.status).toBe(0);
+    const emitted = JSON.parse(expectedJsonResult.stdout) as OfficialListing[];
+    const emittedById = new Map(emitted.map((row) => [row.id, row] as const));
+
+    const statementsById = new Map<string, string>();
+    for (const block of result.stdout.split("\n\n")) {
+      const match = block.match(/VALUES \('([^']+)'/);
+      if (match) statementsById.set(match[1]!, block);
+    }
+
+    const expectedRows = [
       [
         "tako/edge-starter",
         "edge-starter",
         "https://github.com/takos-inc/takosumi-store",
         "examples/edge-starter",
         "edge",
+        "starter",
         "visible",
       ],
       [
@@ -38,7 +61,107 @@ describe("official listing source authority", () => {
         "https://github.com/takos-inc/yurucommu",
         "deploy/takoform-edge-v1",
         "edge",
+        "social",
         "visible",
+      ],
+      [
+        "tako/excalidraw",
+        "excalidraw",
+        "https://github.com/takos-inc/excalidraw",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "productivity",
+        "visible",
+      ],
+      [
+        "tako/omni-tools",
+        "omni-tools",
+        "https://github.com/takos-inc/omni-tools",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "tools",
+        "visible",
+      ],
+      [
+        "tako/homer",
+        "homer",
+        "https://github.com/takos-inc/homer",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "productivity",
+        "visible",
+      ],
+      [
+        "tako/mermaid-live-editor",
+        "mermaid-live-editor",
+        "https://github.com/takos-inc/mermaid-live-editor",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "developer",
+        "visible",
+      ],
+      [
+        "tako/piskel",
+        "piskel",
+        "https://github.com/takos-inc/piskel",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "productivity",
+        "visible",
+      ],
+      [
+        "tako/minipaint",
+        "minipaint",
+        "https://github.com/takos-inc/miniPaint",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "productivity",
+        "visible",
+      ],
+      [
+        "tako/sqlime",
+        "sqlime",
+        "https://github.com/takos-inc/sqlime",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "developer",
+        "visible",
+      ],
+      [
+        "tako/dashy",
+        "dashy",
+        "https://github.com/takos-inc/dashy",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "productivity",
+        "visible",
+      ],
+      [
+        "tako/json-crack",
+        "json-crack",
+        "https://github.com/takos-inc/jsoncrack.com",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "developer",
+        "visible",
+      ],
+      [
+        "tako/keeweb",
+        "keeweb",
+        "https://github.com/takos-inc/keeweb",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "tools",
+        "visible",
+      ],
+      [
+        "tako/vyline",
+        "vyline",
+        "https://github.com/takos-inc/vyline",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "social",
+        "in_development",
       ],
       [
         "tako/takos-storage",
@@ -46,6 +169,7 @@ describe("official listing source authority", () => {
         "https://github.com/takos-inc/takos-storage",
         ".",
         "cloudflare",
+        "storage",
         "in_development",
       ],
       [
@@ -54,6 +178,7 @@ describe("official listing source authority", () => {
         "https://github.com/takos-inc/takos-git",
         ".",
         "cloudflare",
+        "developer",
         "in_development",
       ],
       [
@@ -62,6 +187,7 @@ describe("official listing source authority", () => {
         "https://github.com/takos-inc/takos-office",
         ".",
         "cloudflare",
+        "productivity",
         "in_development",
       ],
       [
@@ -70,6 +196,7 @@ describe("official listing source authority", () => {
         "https://github.com/takos-inc/takos-computer",
         ".",
         "cloudflare",
+        "tools",
         "in_development",
       ],
       [
@@ -78,15 +205,46 @@ describe("official listing source authority", () => {
         "https://github.com/takos-inc/takos",
         "deploy/opentofu/cloudflare",
         "cloudflare",
+        "workspace",
         "in_development",
       ],
-    ]) {
-      expect(result.stdout).toContain(
+    ] as const;
+
+    expect(emitted).toHaveLength(expectedRows.length);
+    expect(statementsById.size).toBe(expectedRows.length);
+
+    for (const [
+      id,
+      slug,
+      git,
+      path,
+      provider,
+      category,
+      status,
+    ] of expectedRows) {
+      const statement = statementsById.get(id);
+      expect(statement).toBeDefined();
+      expect(statement).toContain(
         `VALUES ('${id}', 'tako', '${slug}', '${git}', '${git}', '${path}',`,
       );
-      expect(result.stdout).toContain(`'${provider}'`);
-      expect(result.stdout).toContain(`'${status}'`);
+      expect(statement).toContain(`'${provider}', '${category}',`);
+      expect(statement).toContain(`'${status}',`);
+
+      const row = emittedById.get(id);
+      expect(row).toBeDefined();
+      expect(row?.slug).toBe(slug);
+      expect(row?.source).toEqual({ git, path });
+      expect(row?.provider).toBe(provider);
+      expect(row?.category).toBe(category);
+      expect(row?.tags[0]).toBe(category);
+      expect(row?.availability).toBe(status);
     }
+
+    for (const source of OFFICIAL_SOURCES) {
+      const row = emittedById.get(`${source.scope}/${source.slug}`);
+      expect(row?.category).toBe(source.display.category);
+    }
+
     expect(result.stdout).not.toContain("https://github.com/tako0614/");
     expect(result.stdout).toContain(
       "status=CASE WHEN listings.status IN ('hidden', 'hidden_in_development') THEN listings.status ELSE excluded.status END",
