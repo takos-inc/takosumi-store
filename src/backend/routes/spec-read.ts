@@ -6,12 +6,21 @@ import {
   getListingByScopeSlug,
   getListingByIdV2,
   getListingByScopeSlugV2,
+  hasVisibleListingById,
   queryListings,
   queryListingsV2,
 } from "../db/listings-store.ts";
+import {
+  MAX_SIGNAL_EVENTS_PER_VIEWER_HOUR,
+  recordListingSignalEvent,
+  reserveSignalRateLimit,
+  SIGNAL_EVENT_TYPES,
+  utcDayString,
+  type SignalEventType,
+} from "../db/signals-store.ts";
 import { buildServerInfo, buildServerInfoV2 } from "../lib/server-info.ts";
 import { fetchListingReadme, fetchListingReadmeV2 } from "../lib/readme.ts";
-import { tcsError, type TcsContext } from "../lib/http.ts";
+import { jsonError, tcsError, type TcsContext } from "../lib/http.ts";
 import {
   LIST_SORTS,
   LISTING_KINDS,
@@ -19,8 +28,75 @@ import {
   type ListListingsQuery,
   type Locale,
 } from "../../../spec/api.ts";
-import type { ListListingsV2Query } from "../../../spec/v2/api.ts";
+import type {
+  ListListingsV2Query,
+  ListListingsV2Sort,
+} from "../../../spec/v2/api.ts";
 import type { ListingSourceV2 } from "../../../spec/v2/listing-source.ts";
+
+const MAX_SIGNAL_EVENT_BODY_BYTES = 1024;
+
+type BoundedReadResult =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly reason: "too_large" | "invalid_utf8" };
+
+async function readBoundedText(
+  request: Request,
+  maxBytes: number,
+): Promise<BoundedReadResult> {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return { ok: false, reason: "too_large" };
+  }
+  if (!request.body) return { ok: true, text: "" };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxBytes) {
+        await reader.cancel();
+        return { ok: false, reason: "too_large" };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return {
+      ok: true,
+      text: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    };
+  } catch {
+    return { ok: false, reason: "invalid_utf8" };
+  }
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function signalHashingSalt(c: TcsContext): string | null {
+  const salt =
+    c.env.REPORT_HASH_SALT?.trim() || c.env.SESSION_HASH_SALT?.trim();
+  return salt || null;
+}
 
 /**
  * Normalize a listing's module path for README cache keys identically to
@@ -202,13 +278,17 @@ function parseV2Query(c: TcsContext): ParseV2Result {
     };
   }
   if (q.sort !== undefined) {
-    if (q.sort !== "updated" && q.sort !== "created") {
+    if (
+      q.sort !== "updated" &&
+      q.sort !== "created" &&
+      q.sort !== "recommended"
+    ) {
       return {
         ok: false,
         response: tcsError(c, "invalid_argument", "unknown `sort`"),
       };
     }
-    (query as { sort?: "updated" | "created" }).sort = q.sort;
+    (query as { sort?: ListListingsV2Sort }).sort = q.sort;
   }
   if (q.locale !== undefined) {
     if (q.locale !== "ja" && q.locale !== "en") {
@@ -249,12 +329,21 @@ function parseV2Query(c: TcsContext): ParseV2Result {
 /** Resolve the store handle for a request. Overridable in tests. */
 export type DbResolver = (c: TcsContext) => StoreDb;
 
+export interface ReadRoutesOptions {
+  readonly clock?: () => Date;
+  readonly maxSignalEventsPerHour?: number;
+}
+
 const defaultResolveDb: DbResolver = (c) => createD1Db(c.env.DB);
 
 export function createReadRoutes(
   resolveDb: DbResolver = defaultResolveDb,
+  opts: ReadRoutesOptions = {},
 ): Hono<{ Bindings: Env; Variables: Variables }> {
   const app = new Hono<{ Bindings: Env; Variables: Variables }>();
+  const clock = opts.clock ?? (() => new Date());
+  const maxSignalEventsPerHour =
+    opts.maxSignalEventsPerHour ?? MAX_SIGNAL_EVENTS_PER_VIEWER_HOUR;
 
   const serverInfoHandler = async (c: TcsContext) => {
     const info = await buildServerInfo(resolveDb(c), baseUrlOf(c));
@@ -360,9 +449,99 @@ export function createReadRoutes(
     const { page, cursorError } = await queryListingsV2(
       resolveDb(c),
       parsed.query,
+      clock(),
     );
     if (cursorError) return tcsError(c, "invalid_argument", "invalid `cursor`");
     return c.json(page);
+  });
+
+  // Privacy-preserving engagement signal ingestion for `sort=recommended`.
+  // Accepts anonymous `view` / `install_start` events, deduplicated to at most
+  // 1 per (listing, event, utc_day, salted_ip_hash) and burst rate-limited by IP.
+  app.post("/tcs/v2/listings/:scope/:slug/events", async (c: TcsContext) => {
+    const scope = c.req.param("scope");
+    const slug = c.req.param("slug");
+    if (!scope || !slug) return tcsError(c, "not_found", "missing scope/slug");
+
+    // Check hashing salt before touching D1 to avoid unconfigured probing or
+    // 404-vs-503 existence oracles.
+    const salt = signalHashingSalt(c);
+    if (!salt) {
+      return jsonError(
+        c,
+        503,
+        "failed_precondition",
+        "signal ingestion is not configured",
+      );
+    }
+
+    const readBody = await readBoundedText(
+      c.req.raw,
+      MAX_SIGNAL_EVENT_BODY_BYTES,
+    );
+    if (!readBody.ok) {
+      return tcsError(
+        c,
+        "invalid_argument",
+        readBody.reason === "too_large"
+          ? "event body too large"
+          : "invalid UTF-8 body",
+      );
+    }
+    const body = (() => {
+      try {
+        return JSON.parse(readBody.text) as unknown;
+      } catch {
+        return null;
+      }
+    })();
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body) ||
+      typeof (body as { event?: unknown }).event !== "string" ||
+      !SIGNAL_EVENT_TYPES.includes(
+        (body as { event: string }).event as SignalEventType,
+      )
+    ) {
+      return tcsError(
+        c,
+        "invalid_argument",
+        '`event` must be "view" or "install_start"',
+      );
+    }
+    const event = (body as { event: SignalEventType }).event;
+
+    const db = resolveDb(c);
+    const now = clock();
+    const clientIp = c.req.header("cf-connecting-ip")?.trim() || "unknown";
+    const ipHash = await sha256Hex(`${salt}\0signal-ip\0${clientIp}`);
+
+    // Rate-limit before listing lookup so floods cannot probe D1 unthrottled.
+    if (
+      !(await reserveSignalRateLimit(db, ipHash, now, maxSignalEventsPerHour))
+    ) {
+      return tcsError(c, "resource_exhausted", "event rate limit reached");
+    }
+
+    const listingId = `${scope}/${slug}`;
+    if (!(await hasVisibleListingById(db, listingId))) {
+      return tcsError(c, "not_found", `no listing ${scope}/${slug}`);
+    }
+
+    const dayUtc = utcDayString(now);
+    const dedupKey = await sha256Hex(
+      `${salt}\0signal-dedup\0${listingId}\0${event}\0${dayUtc}\0${ipHash}`,
+    );
+    const { recorded } = await recordListingSignalEvent(db, {
+      listingId,
+      event,
+      dedupKey,
+      now,
+    });
+    return c.json({ ok: true as const, recorded }, 202, {
+      "cache-control": "no-store",
+    });
   });
 
   app.get("/tcs/v2/listings/search", async (c: TcsContext) => {

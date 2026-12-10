@@ -20,6 +20,8 @@ import {
 } from "../lib/listing-validate.ts";
 import type { Publisher } from "./publishers-store.ts";
 import { decodeCursor, encodeCursor } from "../lib/cursor.ts";
+import { rankListings } from "../lib/ranking.ts";
+import { listRecentDailySignals } from "./signals-store.ts";
 import type { Listing } from "../../../spec/listing.ts";
 import type { ListingV2 } from "../../../spec/v2/listing.ts";
 import type {
@@ -320,7 +322,7 @@ export async function queryListings(
   let cursorError = false;
   if (opts.cursor) {
     const decoded = decodeCursor(opts.cursor);
-    if (!decoded) {
+    if (!decoded || isRecommendedCursorKey(decoded.k)) {
       cursorError = true;
     } else {
       conditions.push(keysetPredicate(plan, decoded.k, decoded.id));
@@ -365,6 +367,27 @@ export async function queryListings(
 
 type QueryListingsV2Options = ListListingsV2Query;
 
+const RECOMMENDED_CURSOR_PREFIX_RE = /^rec:/u;
+const RECOMMENDED_CURSOR_RE = /^rec:(0|[1-9][0-9]*)$/u;
+const MAX_RECOMMENDED_CANDIDATES = 500;
+
+function isRecommendedCursorKey(key: string): boolean {
+  return RECOMMENDED_CURSOR_PREFIX_RE.test(key);
+}
+
+function parseRecommendedCursor(raw: string): number | null {
+  const decoded = decodeCursor(raw);
+  if (!decoded) return null;
+  const match = RECOMMENDED_CURSOR_RE.exec(decoded.k);
+  if (!match) return null;
+  const offset = Number(match[1]);
+  return Number.isSafeInteger(offset) &&
+    offset >= 0 &&
+    offset < MAX_RECOMMENDED_CANDIDATES
+    ? offset
+    : null;
+}
+
 function v2StatusPredicate(include?: "in_development"): SQL {
   if (include === "in_development") {
     return inArray(listings.status, ["visible", "in_development"]);
@@ -372,21 +395,95 @@ function v2StatusPredicate(include?: "in_development"): SQL {
   return eq(listings.status, "visible");
 }
 
-/** v2 list query with indexed Git identity and keyset pagination. */
+/** v2 list query with indexed Git identity, keyset paging, and `sort=recommended`. */
 export async function queryListingsV2(
   db: StoreDb,
   opts: QueryListingsV2Options,
+  now: Date = new Date(),
 ): Promise<{ page: ListingsPageV2; cursorError: boolean }> {
   const sort = opts.sort ?? "updated";
-  const locale = opts.locale ?? "en";
-  const plan = buildSortPlan(sort, locale);
+  const limit = clampLimit(opts.limit);
   const conditions: (SQL | undefined)[] = [v2StatusPredicate(opts.include)];
   if (opts.category) conditions.push(eq(listings.category, opts.category));
   if (opts.scope) conditions.push(eq(listings.scope, opts.scope));
+
+  if (sort === "recommended") {
+    let offset = 0;
+    if (opts.cursor) {
+      const parsedOffset = parseRecommendedCursor(opts.cursor);
+      if (parsedOffset === null) {
+        return { page: { items: [] }, cursorError: true };
+      }
+      offset = parsedOffset;
+    }
+    const where = and(
+      ...conditions.filter(
+        (condition): condition is SQL => condition !== undefined,
+      ),
+    );
+    const rows = (await db
+      .select()
+      .from(listings)
+      .where(where)
+      .orderBy(desc(listings.updatedAt), asc(listings.id))
+      .limit(MAX_RECOMMENDED_CANDIDATES)) as ListingRow[];
+    if (rows.length === 0) {
+      return { page: { items: [] }, cursorError: false };
+    }
+    const signals = await listRecentDailySignals(db, now);
+    const toRankable = (row: ListingRow) => ({
+      id: row.id,
+      category: row.category,
+      iconUrl: row.iconUrl,
+      descriptionJa: row.descriptionJa,
+      descriptionEn: row.descriptionEn,
+      badges: parseJsonArray<string>(row.badges),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      row,
+    });
+    const visibleRankables: ReturnType<typeof toRankable>[] = [];
+    const inDevRankables: ReturnType<typeof toRankable>[] = [];
+    for (const row of rows) {
+      if (row.status === "in_development") {
+        inDevRankables.push(toRankable(row));
+      } else {
+        visibleRankables.push(toRankable(row));
+      }
+    }
+    // Always rank installable (`visible`) listings before `in_development`
+    // listings so unlaunchable entries never outrank ready apps.
+    const ranked = [
+      ...rankListings(visibleRankables, signals, now),
+      ...(inDevRankables.length > 0
+        ? rankListings(inDevRankables, signals, now)
+        : []),
+    ];
+    const pageRanked = ranked.slice(offset, offset + limit);
+    const items = pageRanked.map((entry) => rowToListingV2(entry.item.row));
+    const nextOffset = offset + pageRanked.length;
+    if (nextOffset >= ranked.length || pageRanked.length === 0) {
+      return { page: { items }, cursorError: false };
+    }
+    const last = pageRanked[pageRanked.length - 1]!;
+    return {
+      page: {
+        items,
+        nextCursor: encodeCursor({
+          k: `rec:${nextOffset}`,
+          id: last.item.id,
+        }),
+      },
+      cursorError: false,
+    };
+  }
+
+  const locale = opts.locale ?? "en";
+  const plan = buildSortPlan(sort, locale);
   let cursorError = false;
   if (opts.cursor) {
     const decoded = decodeCursor(opts.cursor);
-    if (!decoded) cursorError = true;
+    if (!decoded || isRecommendedCursorKey(decoded.k)) cursorError = true;
     else conditions.push(keysetPredicate(plan, decoded.k, decoded.id));
   }
   if (cursorError) return { page: { items: [] }, cursorError: true };
@@ -404,8 +501,7 @@ export async function queryListingsV2(
     .from(listings)
     .where(where)
     .orderBy(...orderBy)
-    .limit(clampLimit(opts.limit) + 1)) as ListingRow[];
-  const limit = clampLimit(opts.limit);
+    .limit(limit + 1)) as ListingRow[];
   const hasMore = rows.length > limit;
   const pageRows = hasMore ? rows.slice(0, limit) : rows;
   const items = pageRows.map(rowToListingV2);
@@ -420,6 +516,19 @@ export async function queryListingsV2(
     },
     cursorError: false,
   };
+}
+
+/** True when a listing exists and has public `visible` status. */
+export async function hasVisibleListingById(
+  db: StoreDb,
+  id: string,
+): Promise<boolean> {
+  const rows = (await db
+    .select({ id: listings.id })
+    .from(listings)
+    .where(and(eq(listings.id, id), eq(listings.status, "visible")))
+    .limit(1)) as { id: string }[];
+  return rows.length > 0;
 }
 
 /** v2 detail lookup; the migration's unique Git index prevents ambiguity. */

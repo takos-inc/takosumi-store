@@ -289,4 +289,30 @@ describe("forward authority-boundary migrations", () => {
       client.close();
     }
   });
+
+  test("ranking signals migration is purely additive, D1-safe, and indexes 30-day signal scans", async () => {
+    const text = await readFile(
+      `${migrations}/0010_listing_ranking_signals.sql`,
+      "utf8",
+    );
+    expect(text).not.toMatch(/\bCREATE\s+(?:TEMP|TEMPORARY)\s+TABLE\b/iu);
+    expect(text).not.toMatch(/\bDROP\s+TABLE\b/iu);
+
+    const client = createClient({ url: ":memory:" });
+    await applyPreV2(client);
+    await apply(client, "0009_v2_git_identity.sql");
+    await apply(client, "0010_listing_ranking_signals.sql");
+
+    const plan = await client.execute({
+      sql: `EXPLAIN QUERY PLAN
+        SELECT listing_id, day_utc, views, install_starts
+        FROM listing_signal_daily
+        WHERE day_utc >= ?`,
+      args: ["2026-11-10"],
+    });
+    expect(
+      plan.rows.map((row) => String(row.detail ?? "")).join(" "),
+    ).toContain("listing_signal_daily_day_idx");
+    client.close();
+  });
 });
