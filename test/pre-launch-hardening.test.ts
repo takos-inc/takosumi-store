@@ -9,6 +9,7 @@ import {
   BASELINE_CSP,
   buildApp,
   runScheduledCleanup,
+  sanitizeLogMessage,
 } from "../src/backend/index.ts";
 import {
   buildSessionCookie,
@@ -321,6 +322,30 @@ describe("fail-closed CSRF sameOrigin guard and baseline security headers", () =
   });
 
   test("logs structured sanitized error metadata on unhandled errors without leaking secrets", async () => {
+    const bareJwt =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzEyMyJ9.sig_secret_999";
+    for (const [sample, forbidden] of [
+      [
+        "Authorization: Bearer super_secret_jwt_12345",
+        "super_secret_jwt_12345",
+      ],
+      ['{"Authorization":"Bearer nested_secret_777"}', "nested_secret_777"],
+      ['{"access_token":"my_secret"}', "my_secret"],
+      ['token="my_quoted_secret"', "my_quoted_secret"],
+      [
+        "callback failed at /account/callback?code=auth_code_123&state=ok",
+        "auth_code_123",
+      ],
+      [`invalid token ${bareJwt}`, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"],
+      [`invalid token ${bareJwt}`, "sig_secret_999"],
+      ["Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"],
+      ["Cookie: a=1; __Host-tcs_session=sess_secret_42", "sess_secret_42"],
+    ] as const) {
+      const cleaned = sanitizeLogMessage(sample);
+      expect(cleaned).not.toContain(forbidden);
+      expect(cleaned).toContain("[redacted]");
+    }
+
     const app = buildApp();
     const logged: string[] = [];
     const origError = console.error;
@@ -334,7 +359,7 @@ describe("fail-closed CSRF sameOrigin guard and baseline security headers", () =
           DB: {
             prepare: () => {
               throw new Error(
-                "upstream failed with Bearer secret_token_12345 and cookie=__Host-tcs_session=abc",
+                `Authorization: Bearer super_secret_jwt_12345 {"access_token":"my_secret"} ?code=auth_code_123 ${bareJwt}`,
               );
             },
           },
@@ -354,8 +379,14 @@ describe("fail-closed CSRF sameOrigin guard and baseline security headers", () =
         path: "/tcs/v1/listings",
         errorName: "Error",
       });
-      expect(String(record.errorMessage)).not.toContain("secret_token_12345");
-      expect(String(record.errorMessage)).not.toContain("abc");
+      for (const secret of [
+        "super_secret_jwt_12345",
+        "my_secret",
+        "auth_code_123",
+        "sig_secret_999",
+      ]) {
+        expect(String(record.errorMessage)).not.toContain(secret);
+      }
       expect(record).not.toHaveProperty("stack");
     } finally {
       console.error = origError;
@@ -452,6 +483,19 @@ describe("dynamic sitemap.xml and robots.txt", () => {
     await insertListingsIgnoreConflict(db, TEST_LISTINGS);
     await setListingStatus(db, TEST_LISTINGS[1]!.id, "hidden");
     await setListingStatus(db, TEST_LISTINGS[2]!.id, "in_development");
+    // Simulate a legacy row with empty scope/slug — must not emit `${origin}//`.
+    await db.run(sql`
+      INSERT INTO listings (
+        id, scope, slug, git, git_identity, path, kind, surface, provider,
+        category, tags, suggested_name, name_ja, name_en, description_ja,
+        description_en, badge_ja, badge_en, status, created_at, updated_at
+      ) VALUES (
+        'legacy-empty', '', '', 'https://github.com/takos-inc/legacy-empty',
+        'https://github.com/takos-inc/legacy-empty', '.', 'worker', 'service',
+        'cloudflare', 'tools', '[]', 'legacy', 'Legacy', 'Legacy', '', '',
+        '', '', 'visible', '2026-06-24T00:00:00.000Z', '2026-06-24T00:00:00.000Z'
+      )
+    `);
     const app = buildApp(() => db);
 
     const robots = await app.fetch(
@@ -482,6 +526,7 @@ describe("dynamic sitemap.xml and robots.txt", () => {
     );
     expect(xml).not.toContain(`/${hidden.scope}/${hidden.slug}`);
     expect(xml).not.toContain(`/${inDev.scope}/${inDev.slug}`);
+    expect(xml).not.toContain("<loc>https://store.takosumi.com//</loc>");
     expect(xml).toContain(`<lastmod>${visible.updatedAt}</lastmod>`);
 
     const countRows = await db.select().from(listings);

@@ -45,15 +45,24 @@ export const BASELINE_CSP = [
   "form-action 'self'",
 ].join("; ");
 
-const SECRET_LOG_PATTERN =
-  /\b(bearer\s+[A-Za-z0-9._~+/-]+=*|(?:access_token|id_token|refresh_token|token|secret|password|cookie|authorization|tcs_session|__Host-tcs_session|tcs_oidc_[A-Za-z0-9_-]+)\s*[:=]\s*[^\s;,&"']+)/giu;
+const SECRET_LOG_PATTERNS: readonly RegExp[] = [
+  // Authorization headers with scheme + credential (quoted or unquoted), and
+  // standalone Bearer/Basic tokens — matched before generic key=value so
+  // `Authorization: Bearer <token>` never stops after the scheme word.
+  /["']?\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+[^\s;,&"'}\]]+["']?/giu,
+  /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/-]+=*/giu,
+  // Bare JWTs (header.payload.signature).
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*\b/gu,
+  // Quoted or unquoted key-value secrets (JSON fields, query params, cookies).
+  /(?:["']|\b)(?:access_token|id_token|refresh_token|client_secret|code|token|secret|password|cookie|authorization|(?:__Host-)?tcs_session|(?:__Host-)?tcs_oidc_[A-Za-z0-9_-]+)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s;,&"'}\]]+)/giu,
+];
 
-function sanitizeLogMessage(raw: string): string {
-  return raw
-    .replace(/[\r\n\t\u0000-\u001f\u007f]+/gu, " ")
-    .replace(SECRET_LOG_PATTERN, "[redacted]")
-    .trim()
-    .slice(0, 200);
+export function sanitizeLogMessage(raw: string): string {
+  let sanitized = raw.replace(/[\r\n\t\u0000-\u001f\u007f]+/gu, " ");
+  for (const pattern of SECRET_LOG_PATTERNS) {
+    sanitized = sanitized.replace(pattern, "[redacted]");
+  }
+  return sanitized.trim().slice(0, 200);
 }
 
 function applySecurityHeaders(response: Response): Response {
@@ -222,7 +231,9 @@ export function buildApp(resolveDb: DbResolver = defaultResolveDb): StoreApp {
       );
     }
     const origin = originOf(ctx);
-    const entries = await listSitemapEntries(resolveDb(ctx));
+    const entries = (await listSitemapEntries(resolveDb(ctx))).filter(
+      (entry) => entry.scope.trim().length > 0 && entry.slug.trim().length > 0,
+    );
     const urls = [
       `  <url>\n    <loc>${escapeXml(`${origin}/`)}</loc>\n  </url>`,
       ...entries.map((entry) => {
