@@ -12,15 +12,16 @@
  * 3. `.well-known/takosumi.json` (when present) `outputName` and `originOutput`
  *    references match declared non-sensitive, non-ephemeral `output` blocks.
  * 4. Rotatable Edge 1.0.0 resources (`edge_worker_bundle`,
- *    `edge_worker_version`, `edge_sqlite_migration_set`,
- *    `edge_sqlite_migration_application`) declare direct child
- *    `lifecycle { create_before_destroy = true }` blocks and content-addressed
- *    names, and no module file calls volatile drift-inducing functions
- *    (`timestamp()`, `uuid()`, `plantimestamp()`).
- * 5. Declared `worker_manifest_url` / `schema_manifest_url` defaults and every
- *    file referenced inside those manifests are reachable over direct HTTP 200
- *    (`redirect: "manual"`, `accept-encoding: identity`, zero redirects) with
- *    exact SHA-256 digest agreement and Takoserver v2.0.0 size/count bounds.
+ *    `edge_static_asset_bundle`, `edge_worker_version`,
+ *    `edge_sqlite_migration_set`, `edge_sqlite_migration_application`) declare
+ *    direct child `lifecycle { create_before_destroy = true }` blocks and
+ *    content-addressed names, and no module file calls volatile drift-inducing
+ *    functions (`timestamp()`, `uuid()`, `plantimestamp()`).
+ * 5. Declared `worker_manifest_url` / `assets_manifest_url` /
+ *    `schema_manifest_url` defaults and every file referenced inside those
+ *    manifests are reachable over direct HTTP 200 (`redirect: "manual"`,
+ *    `accept-encoding: identity`, zero redirects) with exact SHA-256 digest
+ *    agreement and Takoserver v2.0.0 size/count bounds.
  */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -41,12 +42,16 @@ import type { ListingsPageV2 } from "../spec/v2/api.ts";
 
 export const ROTATABLE_EDGE_RESOURCE_TYPES = new Set([
   "edge_worker_bundle",
+  "edge_static_asset_bundle",
   "edge_worker_version",
   "edge_sqlite_migration_set",
   "edge_sqlite_migration_application",
 ]);
 
 export const FETCH_TIMEOUT_MS = 15_000;
+export const DEFAULT_ARTIFACT_CONCURRENCY = 10;
+export const DEFAULT_ARTIFACT_MAX_RETRIES = 2;
+export const DEFAULT_ARTIFACT_RETRY_DELAY_MS = 250;
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
 export const MAX_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_AGGREGATE_MANIFEST_BYTES = 128 * 1024 * 1024;
@@ -62,7 +67,12 @@ const SEMVER_TAG_PATTERN =
   /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$/u;
 const COMMIT_HEX_PATTERN = /^[0-9a-f]{40}$/u;
 const MAX_ARTIFACT_URL_BYTES = 8192;
+const MAX_MEDIA_TYPE_BYTES = 256;
 const MAX_GIT_REF_BYTES = 512;
+const MEDIA_TYPE_PATTERN =
+  /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*(?:\s*;\s*[^\x00-\x1f\x7f]+)?$/u;
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+const MAX_RETRY_AFTER_MS = 5_000;
 const ASCII_CONTROL_OR_WHITESPACE = /[\x00-\x1f\x7f\s]/u;
 const ASCII_CONTROL = /[\x00-\x1f\x7f]/u;
 const RESERVED_HOST_SUFFIXES = [
@@ -102,16 +112,19 @@ export interface ConformanceViolation {
   readonly message: string;
 }
 
+export type ArtifactManifestKind = "worker" | "assets" | "schema";
+
 export interface VerifiedArtifactFile {
   readonly path: string;
   readonly url: string;
   readonly sha256: string;
+  readonly mediaType?: string;
   readonly bytes: number;
   readonly status: number;
 }
 
 export interface VerifiedArtifactManifest {
-  readonly kind: "worker" | "schema";
+  readonly kind: ArtifactManifestKind;
   readonly url: string;
   readonly sha256: string;
   readonly bytes: number;
@@ -152,6 +165,8 @@ export interface ArtifactVerificationLimits {
   readonly maxFileBytes?: number;
   readonly maxAggregateBytes?: number;
   readonly maxFiles?: number;
+  readonly maxRetries?: number;
+  readonly retryDelayMs?: number;
 }
 
 export interface ConformanceDependencies {
@@ -420,6 +435,23 @@ export function validateManifestRelativePath(relPath: string): string | null {
   return null;
 }
 
+export function validateManifestMediaType(mediaType: unknown): string | null {
+  if (typeof mediaType !== "string") {
+    return `invalid mediaType "${String(mediaType)}"`;
+  }
+  const trimmed = mediaType.trim();
+  if (
+    !trimmed ||
+    trimmed !== mediaType ||
+    Buffer.byteLength(trimmed, "utf8") > MAX_MEDIA_TYPE_BYTES ||
+    ASCII_CONTROL.test(trimmed) ||
+    !MEDIA_TYPE_PATTERN.test(trimmed)
+  ) {
+    return `invalid mediaType "${mediaType}"`;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Bounded streaming HTTP reader (shared with CLI)
 // ---------------------------------------------------------------------------
@@ -459,64 +491,77 @@ export async function readBoundedResponseBytes(
     }
   }
 
-  if (!response.body) {
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > maxBytes) {
-      return {
-        ok: false,
-        message: `${url} exceeds ${maxBytes} byte limit`,
-      };
-    }
-    if (aggregateBudget) {
-      aggregateBudget.used += bytes.byteLength;
-      if (aggregateBudget.used > aggregateBudget.limit) {
-        return {
-          ok: false,
-          message: `${url} exceeds aggregate ${aggregateBudget.limit} byte manifest limit`,
-        };
-      }
-    }
-    return { ok: true, bytes };
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+  let addedToAggregate = 0;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
+    if (!response.body) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength > maxBytes) {
         return {
           ok: false,
           message: `${url} exceeds ${maxBytes} byte limit`,
         };
       }
       if (aggregateBudget) {
-        aggregateBudget.used += value.byteLength;
+        aggregateBudget.used += bytes.byteLength;
+        addedToAggregate += bytes.byteLength;
         if (aggregateBudget.used > aggregateBudget.limit) {
-          await reader.cancel();
           return {
             ok: false,
             message: `${url} exceeds aggregate ${aggregateBudget.limit} byte manifest limit`,
           };
         }
       }
-      chunks.push(value);
+      return { ok: true, bytes };
     }
-  } finally {
-    reader.releaseLock();
-  }
 
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          return {
+            ok: false,
+            message: `${url} exceeds ${maxBytes} byte limit`,
+          };
+        }
+        if (aggregateBudget) {
+          aggregateBudget.used += value.byteLength;
+          addedToAggregate += value.byteLength;
+          if (aggregateBudget.used > aggregateBudget.limit) {
+            await reader.cancel();
+            return {
+              ok: false,
+              message: `${url} exceeds aggregate ${aggregateBudget.limit} byte manifest limit`,
+            };
+          }
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const combined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, bytes: combined };
+  } catch (error) {
+    if (aggregateBudget && addedToAggregate > 0) {
+      aggregateBudget.used = Math.max(
+        0,
+        aggregateBudget.used - addedToAggregate,
+      );
+    }
+    throw error;
   }
-  return { ok: true, bytes: combined };
 }
 
 // ---------------------------------------------------------------------------
@@ -1671,7 +1716,7 @@ export interface ModuleAuditResult {
   readonly hasTakosumiManifest: boolean;
   readonly rotatableResources: readonly string[];
   readonly artifactPins: readonly {
-    readonly kind: "worker" | "schema";
+    readonly kind: ArtifactManifestKind;
     readonly url: string;
     readonly sha256: string;
   }[];
@@ -1933,9 +1978,9 @@ export function auditModuleDirectory(
     }
   }
 
-  // Check 5 (extraction): worker_manifest_* and schema_manifest_* variable defaults.
+  // Check 5 (extraction): worker_manifest_*, assets_manifest_*, and schema_manifest_* variable defaults.
   const artifactPins: {
-    kind: "worker" | "schema";
+    kind: ArtifactManifestKind;
     url: string;
     sha256: string;
   }[] = [];
@@ -1943,25 +1988,42 @@ export function auditModuleDirectory(
   const hasWorkerBundle = parsed.resources.some(
     (r) => r.type === "edge_worker_bundle",
   );
+  const hasAssetsBundle = parsed.resources.some(
+    (r) => r.type === "edge_static_asset_bundle",
+  );
   const hasSchemaSet = parsed.resources.some(
     (r) => r.type === "edge_sqlite_migration_set",
   );
 
-  for (const [kind, required, urlVar, shaVar] of [
+  for (const [kind, required, resourceType, urlVar, shaVar] of [
     [
       "worker",
       hasWorkerBundle,
+      "edge_worker_bundle",
       "worker_manifest_url",
       "worker_manifest_sha256",
     ],
-    ["schema", hasSchemaSet, "schema_manifest_url", "schema_manifest_sha256"],
+    [
+      "assets",
+      hasAssetsBundle,
+      "edge_static_asset_bundle",
+      "assets_manifest_url",
+      "assets_manifest_sha256",
+    ],
+    [
+      "schema",
+      hasSchemaSet,
+      "edge_sqlite_migration_set",
+      "schema_manifest_url",
+      "schema_manifest_sha256",
+    ],
   ] as const) {
     const urlDefault = parsed.variables.get(urlVar)?.defaultString ?? null;
     const shaDefault = parsed.variables.get(shaVar)?.defaultString ?? null;
     if (required && (!urlDefault || !shaDefault)) {
       violations.push({
         code: `missing_${kind}_manifest_defaults`,
-        message: `module "${modulePath}" declares ${kind === "worker" ? "edge_worker_bundle" : "edge_sqlite_migration_set"} but is missing default values for ${urlVar} / ${shaVar}`,
+        message: `module "${modulePath}" declares ${resourceType} but is missing default values for ${urlVar} / ${shaVar}`,
       });
       continue;
     }
@@ -1991,62 +2053,128 @@ export function auditModuleDirectory(
 // Check 5: Live artifact manifest & referenced file reachability + SHA-256
 // ---------------------------------------------------------------------------
 
+function computeRetryDelayMs(
+  baseDelayMs: number,
+  attempt: number,
+  retryAfterHeader?: string | null,
+): number {
+  if (baseDelayMs <= 0) return 0;
+  let delayMs = baseDelayMs * 2 ** attempt;
+  if (retryAfterHeader) {
+    const seconds = Number(retryAfterHeader.trim());
+    if (Number.isFinite(seconds) && seconds > 0) {
+      delayMs = Math.max(
+        delayMs,
+        Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS),
+      );
+    }
+  }
+  return Math.min(delayMs, MAX_RETRY_AFTER_MS);
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return;
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
 async function fetchDirectIdentityArtifact(
   fetchImpl: typeof fetch,
   url: string,
   maxBytes: number,
   timeoutMs: number,
   aggregateBudget?: AggregateByteBudget,
+  retryOptions: {
+    readonly maxRetries: number;
+    readonly retryDelayMs: number;
+  } = {
+    maxRetries: DEFAULT_ARTIFACT_MAX_RETRIES,
+    retryDelayMs: DEFAULT_ARTIFACT_RETRY_DELAY_MS,
+  },
 ): Promise<
   | { readonly ok: true; readonly status: number; readonly bytes: Uint8Array }
   | { readonly ok: false; readonly message: string }
 > {
   const urlError = validatePublicHttpsArtifactUrl(url);
   if (urlError) return { ok: false, message: urlError };
-  let response: Response;
-  try {
-    response = await fetchImpl(url, {
-      method: "GET",
-      credentials: "omit",
-      redirect: "manual",
-      headers: { "accept-encoding": "identity" },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (error) {
-    return {
-      ok: false,
-      message: `failed to fetch ${url}: ${error instanceof Error ? error.message : String(error)}`,
-    };
+
+  for (let attempt = 0; attempt <= retryOptions.maxRetries; attempt += 1) {
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: "GET",
+        credentials: "omit",
+        redirect: "manual",
+        headers: { "accept-encoding": "identity" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      if (attempt < retryOptions.maxRetries) {
+        await sleepMs(computeRetryDelayMs(retryOptions.retryDelayMs, attempt));
+        continue;
+      }
+      return {
+        ok: false,
+        message: `failed to fetch ${url}: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+
+    if (
+      !response.redirected &&
+      RETRYABLE_HTTP_STATUSES.has(response.status) &&
+      attempt < retryOptions.maxRetries
+    ) {
+      const retryAfter = response.headers.get("retry-after");
+      await response.body?.cancel().catch(() => {});
+      await sleepMs(
+        computeRetryDelayMs(retryOptions.retryDelayMs, attempt, retryAfter),
+      );
+      continue;
+    }
+
+    if (response.status !== 200 || response.redirected) {
+      const location = response.headers.get("location");
+      await response.body?.cancel().catch(() => {});
+      return {
+        ok: false,
+        message: `${url} must return direct HTTP 200 with zero redirects (got HTTP ${response.status}${location ? ` -> ${location}` : ""})`,
+      };
+    }
+    const encoding = response.headers
+      .get("content-encoding")
+      ?.trim()
+      .toLowerCase();
+    if (encoding && encoding !== "identity") {
+      await response.body?.cancel().catch(() => {});
+      return {
+        ok: false,
+        message: `${url} returned disallowed content-encoding "${encoding}"; Takoserver requires identity`,
+      };
+    }
+    let bounded: Awaited<ReturnType<typeof readBoundedResponseBytes>>;
+    try {
+      bounded = await readBoundedResponseBytes(
+        response,
+        maxBytes,
+        url,
+        aggregateBudget,
+      );
+    } catch (error) {
+      if (attempt < retryOptions.maxRetries) {
+        await sleepMs(computeRetryDelayMs(retryOptions.retryDelayMs, attempt));
+        continue;
+      }
+      return {
+        ok: false,
+        message: `failed while reading ${url}: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+    if (!bounded.ok) {
+      return { ok: false, message: bounded.message };
+    }
+    return { ok: true, status: response.status, bytes: bounded.bytes };
   }
-  if (response.status !== 200 || response.redirected) {
-    const location = response.headers.get("location");
-    await response.body?.cancel().catch(() => {});
-    return {
-      ok: false,
-      message: `${url} must return direct HTTP 200 with zero redirects (got HTTP ${response.status}${location ? ` -> ${location}` : ""})`,
-    };
-  }
-  const encoding = response.headers
-    .get("content-encoding")
-    ?.trim()
-    .toLowerCase();
-  if (encoding && encoding !== "identity") {
-    await response.body?.cancel().catch(() => {});
-    return {
-      ok: false,
-      message: `${url} returned disallowed content-encoding "${encoding}"; Takoserver requires identity`,
-    };
-  }
-  const bounded = await readBoundedResponseBytes(
-    response,
-    maxBytes,
-    url,
-    aggregateBudget,
-  );
-  if (!bounded.ok) {
-    return { ok: false, message: bounded.message };
-  }
-  return { ok: true, status: response.status, bytes: bounded.bytes };
+
+  return { ok: false, message: `failed to fetch ${url}` };
 }
 
 async function mapBounded<T, R>(
@@ -2071,12 +2199,12 @@ async function mapBounded<T, R>(
 
 export async function verifyArtifactManifests(
   pins: readonly {
-    readonly kind: "worker" | "schema";
+    readonly kind: ArtifactManifestKind;
     readonly url: string;
     readonly sha256: string;
   }[],
   fetchImpl: typeof fetch = fetch,
-  concurrency = 6,
+  concurrency = DEFAULT_ARTIFACT_CONCURRENCY,
   limits: ArtifactVerificationLimits = {},
 ): Promise<{
   readonly manifests: readonly VerifiedArtifactManifest[];
@@ -2088,6 +2216,10 @@ export async function verifyArtifactManifests(
   const maxAggregateBytes =
     limits.maxAggregateBytes ?? MAX_AGGREGATE_MANIFEST_BYTES;
   const maxFiles = limits.maxFiles ?? MAX_MANIFEST_FILES;
+  const retryOptions = {
+    maxRetries: limits.maxRetries ?? DEFAULT_ARTIFACT_MAX_RETRIES,
+    retryDelayMs: limits.retryDelayMs ?? DEFAULT_ARTIFACT_RETRY_DELAY_MS,
+  };
 
   const manifests: VerifiedArtifactManifest[] = [];
   const violations: ConformanceViolation[] = [];
@@ -2105,6 +2237,8 @@ export async function verifyArtifactManifests(
       pin.url,
       maxManifestBytes,
       timeoutMs,
+      undefined,
+      retryOptions,
     );
     if (!fetched.ok) {
       violations.push({
@@ -2161,6 +2295,7 @@ export async function verifyArtifactManifests(
       path?: unknown;
       url?: unknown;
       sha256?: unknown;
+      mediaType?: unknown;
     }>;
 
     if (pin.kind === "worker") {
@@ -2236,12 +2371,27 @@ export async function verifyArtifactManifests(
             },
           };
         }
+        let mediaType: string | undefined;
+        if (pin.kind === "assets" || entry?.mediaType !== undefined) {
+          const mediaTypeErr = validateManifestMediaType(entry?.mediaType);
+          if (mediaTypeErr) {
+            return {
+              ok: false,
+              violation: {
+                code: "artifact_file_invalid_media_type",
+                message: `${pin.url} file "${path}" has ${mediaTypeErr}`,
+              },
+            };
+          }
+          mediaType = entry.mediaType as string;
+        }
         const fileRes = await fetchDirectIdentityArtifact(
           fetchImpl,
           url,
           maxFileBytes,
           timeoutMs,
           aggregateBudget,
+          retryOptions,
         );
         if (!fileRes.ok) {
           return {
@@ -2268,6 +2418,7 @@ export async function verifyArtifactManifests(
             path,
             url,
             sha256: fileSha,
+            ...(mediaType ? { mediaType } : {}),
             bytes: fileRes.bytes.byteLength,
             status: fileRes.status,
           },
@@ -2389,7 +2540,7 @@ export async function checkListingConformance(
     const artifactCheck = await verifyArtifactManifests(
       audit.artifactPins,
       fetchImpl,
-      deps.artifactConcurrency ?? 6,
+      deps.artifactConcurrency ?? DEFAULT_ARTIFACT_CONCURRENCY,
       deps.artifactLimits,
     );
     violations.push(...artifactCheck.violations);

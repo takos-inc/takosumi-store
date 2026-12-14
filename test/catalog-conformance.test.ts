@@ -18,6 +18,7 @@ import {
   selectTargetGitRef,
   stripHclComments,
   validateGitRef,
+  validateManifestMediaType,
   validatePublicHttpsArtifactUrl,
   validatePublicHttpsGitUrl,
   validatePublicHttpsStoreUrl,
@@ -1046,4 +1047,348 @@ variable "worker_manifest_sha256" {
         "missing_create_before_destroy",
       );
     }));
+});
+
+describe("catalog conformance — static-only WorkerVersion & edge_static_asset_bundle", () => {
+  test("passes a static-only WorkerVersion module (handlers = [], no edge_worker_bundle, no worker_manifest_*) end-to-end", () =>
+    withTempRepo(async (repoDir) => {
+      const indexHtml = "<!doctype html><html><body>Hello</body></html>\n";
+      const appJs = "console.log('static');\n";
+      const assetsManifest = JSON.stringify({
+        files: [
+          {
+            path: "index.html",
+            url: "https://cdn.takosumi.com/static-app/v1/index.html",
+            sha256: sha256(indexHtml),
+            mediaType: "text/html; charset=utf-8",
+          },
+          {
+            path: "assets/app.js",
+            url: "https://cdn.takosumi.com/static-app/v1/assets/app.js",
+            sha256: sha256(appJs),
+            mediaType: "application/javascript",
+          },
+        ],
+      });
+      const assetsManifestSha = sha256(assetsManifest);
+      const modDir = join(repoDir, "deploy/takoform-edge-v1");
+      await mkdir(modDir, { recursive: true });
+      await mkdir(join(repoDir, ".well-known"), { recursive: true });
+      await writeFile(join(modDir, ".terraform.lock.hcl"), "# lock\n");
+      await writeFile(
+        join(modDir, "main.tf"),
+        `
+locals {
+  assets_artifact = {
+    url    = var.assets_manifest_url
+    sha256 = var.assets_manifest_sha256
+  }
+  assets_rev  = substr(sha256(jsonencode(local.assets_artifact)), 0, 8)
+  version_rev = substr(sha256(jsonencode({ assets = local.assets_rev })), 0, 8)
+}
+
+resource "edge_module_worker" "app" {
+  name = var.project_name
+}
+
+resource "edge_static_asset_bundle" "assets" {
+  name = "\${var.project_name}-a-\${local.assets_rev}"
+  spec = {
+    artifact = local.assets_artifact
+  }
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "edge_worker_version" "app" {
+  name = "\${var.project_name}-v-\${local.version_rev}"
+  spec = {
+    worker = {
+      resource_uid = edge_module_worker.app.id
+    }
+    handlers = []
+    assets = {
+      bundle = {
+        resource_uid = edge_static_asset_bundle.assets.id
+      }
+      run_worker_first   = false
+      not_found_handling = "single_page_application"
+    }
+  }
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+`,
+      );
+      await writeFile(
+        join(modDir, "variables.tf"),
+        `
+variable "project_name" {
+  type    = string
+  default = "static-app"
+}
+variable "assets_manifest_url" {
+  type    = string
+  default = "https://cdn.takosumi.com/static-app/v1/assets-manifest.json"
+}
+variable "assets_manifest_sha256" {
+  type    = string
+  default = "${assetsManifestSha}"
+}
+`,
+      );
+      await writeFile(join(modDir, "outputs.tf"), VALID_OUTPUTS_TF);
+      await writeFile(
+        join(repoDir, ".well-known/takosumi.json"),
+        JSON.stringify({
+          install: {
+            modules: {
+              "deploy/takoform-edge-v1": {
+                interfaces: [
+                  {
+                    spec: {
+                      inputs: {
+                        url: { source: "output", outputName: "launch_url" },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      );
+
+      const audit = auditModuleDirectory(repoDir, "deploy/takoform-edge-v1");
+      expect(audit.violations).toEqual([]);
+      expect(audit.rotatableResources).toEqual([
+        "edge_static_asset_bundle.assets",
+        "edge_worker_version.app",
+      ]);
+      expect(audit.artifactPins).toEqual([
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/static-app/v1/assets-manifest.json",
+          sha256: assetsManifestSha,
+        },
+      ]);
+
+      const served = new Map<string, string>([
+        [
+          "https://cdn.takosumi.com/static-app/v1/assets-manifest.json",
+          assetsManifest,
+        ],
+        ["https://cdn.takosumi.com/static-app/v1/index.html", indexHtml],
+        ["https://cdn.takosumi.com/static-app/v1/assets/app.js", appJs],
+      ]);
+
+      const summary = await checkCatalogConformance(
+        [
+          {
+            id: "tako/static-app",
+            git: "https://github.com/takos-inc/static-app.git",
+            path: "deploy/takoform-edge-v1",
+            availability: "visible",
+          },
+        ],
+        {
+          resolveGitRefs: async () => [
+            { ref: "refs/tags/v1.1.0", commit: "2".repeat(40) },
+          ],
+          checkoutSource: async () => ({ repoDir, cleanup: () => {} }),
+          fetchImpl: (async (input: RequestInfo | URL) => {
+            const body = served.get(String(input));
+            return new Response(body ?? "not found", {
+              status: body ? 200 : 404,
+            });
+          }) as unknown as typeof fetch,
+        },
+      );
+
+      expect(summary.ok).toBe(true);
+      expect(summary.checkedCount).toBe(1);
+      expect(summary.listings[0]?.manifests).toHaveLength(1);
+      expect(summary.listings[0]?.manifests[0]?.kind).toBe("assets");
+      expect(summary.listings[0]?.manifests[0]?.files).toHaveLength(2);
+      expect(summary.listings[0]?.manifests[0]?.files[0]?.mediaType).toBe(
+        "text/html; charset=utf-8",
+      );
+    }));
+
+  test("flags missing or incomplete assets_manifest_* defaults and non-rotatable edge_static_asset_bundle", () =>
+    withTempRepo(async (repoDir) => {
+      const missingMod = join(repoDir, "deploy/missing-assets");
+      await mkdir(missingMod, { recursive: true });
+      await writeFile(join(missingMod, ".terraform.lock.hcl"), "# lock\n");
+      await writeFile(
+        join(missingMod, "main.tf"),
+        `
+resource "edge_static_asset_bundle" "assets" {
+  name = "static-unhashed"
+}
+`,
+      );
+
+      const missingAudit = auditModuleDirectory(
+        repoDir,
+        "deploy/missing-assets",
+      );
+      const missingCodes = missingAudit.violations.map((v) => v.code);
+      expect(missingCodes).toContain("missing_create_before_destroy");
+      expect(missingCodes).toContain("non_content_addressed_name");
+      expect(missingCodes).toContain("missing_assets_manifest_defaults");
+      expect(missingCodes).not.toContain("missing_worker_manifest_defaults");
+
+      const incompleteMod = join(repoDir, "deploy/incomplete-assets");
+      await mkdir(incompleteMod, { recursive: true });
+      await writeFile(join(incompleteMod, ".terraform.lock.hcl"), "# lock\n");
+      await writeFile(
+        join(incompleteMod, "variables.tf"),
+        `
+variable "assets_manifest_url" {
+  default = "https://cdn.takosumi.com/only-url/assets-manifest.json"
+}
+`,
+      );
+
+      const incompleteAudit = auditModuleDirectory(
+        repoDir,
+        "deploy/incomplete-assets",
+      );
+      expect(incompleteAudit.violations.map((v) => v.code)).toContain(
+        "incomplete_assets_manifest_defaults",
+      );
+    }));
+
+  test("validates assets manifest mediaType strictly and retries transient 429/503 responses without retrying 302", async () => {
+    expect(validateManifestMediaType("text/html; charset=utf-8")).toBeNull();
+    expect(validateManifestMediaType("image/svg+xml")).toBeNull();
+    expect(validateManifestMediaType("application/wasm")).toBeNull();
+    expect(validateManifestMediaType("")).not.toBeNull();
+    expect(validateManifestMediaType("not-a-mime")).not.toBeNull();
+    expect(
+      validateManifestMediaType("text/html\nX-Injected: 1"),
+    ).not.toBeNull();
+    expect(validateManifestMediaType(undefined)).not.toBeNull();
+
+    const body = "hello";
+    const missingMediaTypeManifest = JSON.stringify({
+      files: [
+        {
+          path: "index.html",
+          url: "https://cdn.takosumi.com/bad-mt/index.html",
+          sha256: sha256(body),
+        },
+        {
+          path: "bad.bin",
+          url: "https://cdn.takosumi.com/bad-mt/bad.bin",
+          sha256: sha256(body),
+          mediaType: "invalid-media-type",
+        },
+      ],
+    });
+    let fileFetchCount = 0;
+    const badMtRes = await verifyArtifactManifests(
+      [
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/bad-mt/assets-manifest.json",
+          sha256: sha256(missingMediaTypeManifest),
+        },
+      ],
+      (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("assets-manifest.json")) {
+          return new Response(missingMediaTypeManifest, { status: 200 });
+        }
+        fileFetchCount += 1;
+        return new Response(body, { status: 200 });
+      }) as unknown as typeof fetch,
+      4,
+      { retryDelayMs: 0 },
+    );
+    expect(badMtRes.violations.map((v) => v.code)).toEqual([
+      "artifact_file_invalid_media_type",
+      "artifact_file_invalid_media_type",
+    ]);
+    expect(fileFetchCount).toBe(0);
+
+    // Transient 503 followed by 200 succeeds; aggregate byte budget stays exact on mid-stream error.
+    const validManifest = JSON.stringify({
+      files: [
+        {
+          path: "a.txt",
+          url: "https://cdn.takosumi.com/retry/a.txt",
+          sha256: sha256(body),
+          mediaType: "text/plain",
+        },
+      ],
+    });
+    let fileAttempts = 0;
+    const retryRes = await verifyArtifactManifests(
+      [
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/retry/assets-manifest.json",
+          sha256: sha256(validManifest),
+        },
+      ],
+      (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("assets-manifest.json")) {
+          return new Response(validManifest, { status: 200 });
+        }
+        fileAttempts += 1;
+        if (fileAttempts === 1) {
+          return new Response("rate limited", {
+            status: 429,
+            headers: { "retry-after": "0" },
+          });
+        }
+        if (fileAttempts === 2) {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("he"));
+                controller.error(new Error("simulated reset"));
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(body, { status: 200 });
+      }) as unknown as typeof fetch,
+      1,
+      { maxAggregateBytes: body.length, maxRetries: 2, retryDelayMs: 0 },
+    );
+    expect(retryRes.violations).toEqual([]);
+    expect(fileAttempts).toBe(3);
+    expect(retryRes.manifests[0]?.files[0]?.bytes).toBe(body.length);
+
+    // 302 redirects are NEVER retried.
+    let redirectAttempts = 0;
+    const noRetryRedirect = await verifyArtifactManifests(
+      [
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/redir/assets-manifest.json",
+          sha256: sha256(validManifest),
+        },
+      ],
+      (async () => {
+        redirectAttempts += 1;
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://other.example/x" },
+        });
+      }) as unknown as typeof fetch,
+      1,
+      { maxRetries: 2, retryDelayMs: 0 },
+    );
+    expect(redirectAttempts).toBe(1);
+    expect(noRetryRedirect.violations.map((v) => v.code)).toEqual([
+      "artifact_manifest_unreachable",
+    ]);
+  });
 });

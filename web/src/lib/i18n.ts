@@ -416,6 +416,8 @@ const CATEGORY_LABELS: Record<string, Dict> = {
   starter: { ja: "スターター", en: "Starter" },
   personal: { ja: "パーソナル", en: "Personal" },
   developer: { ja: "開発者向け", en: "Developer" },
+  design: { ja: "デザイン", en: "Design" },
+  security: { ja: "セキュリティ", en: "Security" },
   media: { ja: "メディア", en: "Media" },
 };
 export function categoryLabel(category: string, locale: Locale): string {
@@ -433,9 +435,14 @@ const TAG_PROPER_NAMES: Readonly<Record<string, string>> = {
   git: "Git",
   http: "HTTP",
   kv: "KV",
+  mcp: "MCP",
+  ml: "ML",
   oidc: "OIDC",
+  onnx: "ONNX",
   oss: "OSS",
+  pdf: "PDF",
   sns: "SNS",
+  svg: "SVG",
   ui: "UI",
 };
 
