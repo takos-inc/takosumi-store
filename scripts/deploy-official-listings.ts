@@ -60,6 +60,7 @@ const currentIds = [
   "tako/takos-tasks",
   "tako/takos-forms",
   "tako/takos-rss",
+  "tako/takos-analytics",
   "tako/scalar-api",
   "tako/graphiql",
   "tako/diff-studio",
