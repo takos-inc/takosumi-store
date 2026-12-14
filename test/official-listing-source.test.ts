@@ -344,6 +344,15 @@ describe("official listing source authority", () => {
         "visible",
       ],
       [
+        "tako/takos-analytics",
+        "takos-analytics",
+        "https://github.com/takos-inc/takos-analytics",
+        "deploy/takoform-edge-v1",
+        "edge",
+        "developer",
+        "visible",
+      ],
+      [
         "tako/scalar-api",
         "scalar-api",
         "https://github.com/takos-inc/scalar-api",

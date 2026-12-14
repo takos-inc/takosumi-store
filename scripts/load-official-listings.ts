@@ -765,6 +765,27 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
   },
   {
     scope: "tako",
+    slug: "takos-analytics",
+    git: "https://github.com/takos-inc/takos-analytics.git",
+    path: "deploy/takoform-edge-v1",
+    availability: "visible",
+    display: {
+      kind: "worker",
+      surface: "service",
+      provider: "edge",
+      category: "developer",
+      tags: ["developer", "analytics", "privacy", "web-analytics", "mcp"],
+      suggestedName: "takos-analytics",
+      name: t("Takos Analytics", "Takos Analytics"),
+      description: t(
+        "Cookie 不使用・日次ローテーション暗号ソルト・2 KB 未満の軽量スクリプト・モノクロダッシュボード・CSV/JSON エクスポート・Streamable-HTTP MCP を備えたプライバシー重視の Pure-Edge Web アナリティクスです。",
+        "A cookie-less, privacy-first pure-edge web analytics service with daily rotating cryptographic salts, a < 2 KB embeddable tracker script, a calm monochrome owner dashboard, formula-safe CSV/JSON export, and a Streamable-HTTP MCP server.",
+      ),
+      badge: t("すぐ試せる", "Quick start"),
+    },
+  },
+  {
+    scope: "tako",
     slug: "scalar-api",
     git: "https://github.com/takos-inc/scalar-api.git",
     path: "deploy/takoform-edge-v1",
