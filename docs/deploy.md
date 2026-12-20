@@ -32,6 +32,16 @@ bunx wrangler secret put SESSION_HASH_SALT --config "$STORE_WRANGLER_CONFIG"
 
 Takosumi and Takos clients read the CORS-open [TCS 2.0 read API](./SPEC-v2.md) directly. The [TCS 1.0 contract](./SPEC.md) remains only for the `/tcs/v1` compatibility adapter.
 
+## Shared staging code and web assets
+
+For a routine staging update, set `TAKOSUMI_STORE_WRANGLER_CONFIG` and
+`TAKOSUMI_STORE_PUBLIC_ORIGIN` to the realized staging config and its origin.
+Run `bun run deploy -- takosumi-store-staging-code`. This checks the live
+tables and indexes, runs the Store checks, publishes the bundle and assets,
+and verifies health, discovery and recommended listings. It refuses production.
+It does not migrate D1 or certify the migration history. Reconcile any ledger
+differences separately before a schema release.
+
 ## Official Operator Release
 
 Run official releases only from this owning repository:
