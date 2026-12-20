@@ -11,6 +11,7 @@ import { t } from "../lib/i18n.ts";
 import { buildInstallUrl } from "../lib/install-link.ts";
 import {
   clearTakosOrigin,
+  defaultTakosOrigin,
   DEFAULT_TAKOSUMI_ORIGIN,
   effectiveTakosOrigin,
   getTakosOrigin,
@@ -20,15 +21,22 @@ import {
 
 /**
  * The install call-to-action. The store never installs anything itself — it
- * builds a deep link to Takosumi's `/install` screen (defaulting to
- * `https://app.takosumi.com`, with an optional override for self-hosted
- * Takosumi origins kept in localStorage). Listings marked `in_development`
+ * opens the matching dashboard or a saved self-hosted destination.
+ * Listings marked `in_development`
  * disable the install CTA while keeping the repository link available.
  */
 export const InstallPanel: Component<{
   listing: ListingV2;
   locale: Locale;
 }> = (props) => {
+  const defaultOrigin = defaultTakosOrigin();
+  const defaultLabel = () =>
+    t(
+      defaultOrigin === DEFAULT_TAKOSUMI_ORIGIN
+        ? "openInTakosumi"
+        : "openInStaging",
+      props.locale,
+    );
   const [customOrigin, setCustomOrigin] = createSignal(getTakosOrigin());
   const [editing, setEditing] = createSignal(false);
   const [draft, setDraft] = createSignal(
@@ -48,7 +56,7 @@ export const InstallPanel: Component<{
 
   const targetOrigin = () => effectiveTakosOrigin(customOrigin());
   const isCustomOrigin = () =>
-    Boolean(customOrigin() && customOrigin() !== DEFAULT_TAKOSUMI_ORIGIN);
+    Boolean(customOrigin() && customOrigin() !== defaultOrigin);
 
   const clearCopyStatus = () => {
     if (copyTimer) {
@@ -83,7 +91,7 @@ export const InstallPanel: Component<{
     clearCopyStatus();
     clearTakosOrigin();
     setCustomOrigin("");
-    setDraft(DEFAULT_TAKOSUMI_ORIGIN);
+    setDraft(defaultOrigin);
     setOriginErr(false);
     setEditing(false);
     queueMicrotask(() => openLinkRef?.focus());
@@ -99,7 +107,7 @@ export const InstallPanel: Component<{
     const normalized = setTakosOrigin(raw);
     if (normalized) {
       clearCopyStatus();
-      setCustomOrigin(normalized === DEFAULT_TAKOSUMI_ORIGIN ? "" : normalized);
+      setCustomOrigin(normalized === defaultOrigin ? "" : normalized);
       setDraft(normalized);
       setOriginErr(false);
       setEditing(false);
@@ -142,7 +150,7 @@ export const InstallPanel: Component<{
                 disabled
                 aria-disabled="true"
               >
-                {t("openInTakosumi", props.locale)}
+                {defaultLabel()}
               </button>
               <Show when={safeRepoUrl(props.listing.source.git)}>
                 {(href) => (
@@ -243,7 +251,7 @@ export const InstallPanel: Component<{
             >
               {isCustomOrigin()
                 ? t("openInTakos", props.locale)
-                : t("openInTakosumi", props.locale)}{" "}
+                : defaultLabel()}{" "}
               ↗
             </a>
             <button type="button" class="btn btn-secondary" onClick={copy}>
@@ -275,6 +283,20 @@ export const InstallPanel: Component<{
               {t("change", props.locale)}
             </button>
           </div>
+          <Show when={isCustomOrigin()}>
+            <a
+              class="linklike"
+              href={buildInstallUrl(
+                defaultOrigin,
+                props.listing,
+                new URL(window.location.href),
+              )}
+              target="_blank"
+              rel="noreferrer noopener"
+            >
+              {defaultLabel()} ↗
+            </a>
+          </Show>
           <Show when={copyStatus() === "failed"}>
             <p class="field-error install-error" role="alert">
               {t("copyFailed", props.locale)}

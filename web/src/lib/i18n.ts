@@ -78,6 +78,10 @@ const S = {
     ja: "Takosumi（app.takosumi.com）で開く",
     en: "Open in Takosumi (app.takosumi.com)",
   },
+  openInStaging: {
+    ja: "Takosumi ステージングで開く",
+    en: "Open in Takosumi staging",
+  },
   installHint: {
     ja: "Git URL を追加画面へ渡します。設定と実行は Takosumi 側で確認します。",
     en: "Passes the Git URL to the add flow. Takosumi handles configuration and execution confirmation.",

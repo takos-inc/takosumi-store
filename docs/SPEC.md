@@ -61,6 +61,12 @@ Store trust is server-selection trust. A Listing does not pin a commit or approv
 
 ## Install Handoff
 
+The official staging Store at `https://store-staging.takosumi.com` defaults to
+`https://app-staging.takosumi.com`. The regular default is
+`https://app.takosumi.com`. Visitors can keep a self-hosted destination and
+open the matching official dashboard once without changing that preference.
+A listing cannot set the dashboard origin.
+
 A Listing provides the coordinates for an install link: `<origin>/install?git=<git>&path=<path>&name=<suggestedName>`. The link only pre-fills the install flow; nothing installs automatically, and the target ref/commit is chosen in Takosumi.
 
 `.well-known/tcs.json` is optional Store indexing input for browse presentation. A Store must not treat it as setup, install, execution, output, version, or trust authority.

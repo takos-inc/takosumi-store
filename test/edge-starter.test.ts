@@ -10,6 +10,7 @@ import {
 import { t, type StringKey } from "../web/src/lib/i18n.ts";
 import {
   DEFAULT_TAKOSUMI_ORIGIN,
+  defaultTakosOrigin,
   effectiveTakosOrigin,
   getTakosOrigin,
   normalizeTakosOrigin,
@@ -194,6 +195,25 @@ describe("Store Web UI launch UX copy", () => {
     );
     expect(t("openInTakosumi", "ja")).toContain("app.takosumi.com");
     expect(t("openInTakosumi", "en")).toContain("app.takosumi.com");
+  });
+
+  test("the official staging Store opens staging while saved destinations stay explicit", () => {
+    const staging = "https://store-staging.takosumi.com";
+    const dashboard = "https://app-staging.takosumi.com";
+    expect(defaultTakosOrigin(staging)).toBe(dashboard);
+    expect(effectiveTakosOrigin("", staging)).toBe(dashboard);
+    expect(effectiveTakosOrigin("invalid", staging)).toBe(dashboard);
+    expect(effectiveTakosOrigin("https://own.example/", staging)).toBe(
+      "https://own.example",
+    );
+    for (const origin of [
+      "https://store.takosumi.com",
+      staging + ".example",
+      staging + ":8080",
+      "http://store-staging.takosumi.com",
+    ]) {
+      expect(defaultTakosOrigin(origin)).toBe(DEFAULT_TAKOSUMI_ORIGIN);
+    }
   });
 
   test("hardens localStorage origin reads and repository URLs against unsafe schemes and corrupt values", () => {
