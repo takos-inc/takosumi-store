@@ -929,6 +929,13 @@ main:focus {
   flex-wrap: wrap;
   gap: var(--tg-s-3);
 }
+.install-actions .btn {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
 .install-target-row {
   display: flex;
   align-items: center;

@@ -73,7 +73,16 @@ const S = {
   },
   // install
   install: { ja: "追加", en: "Add" },
-  openInTakos: { ja: "追加画面で開く", en: "Open add flow" },
+  openInTakos: { ja: "{host} で開く", en: "Open in {host}" },
+  savedTarget: { ja: "保存済みの導入先", en: "Saved destination" },
+  copySavedLink: {
+    ja: "保存先のリンクをコピー",
+    en: "Copy saved destination link",
+  },
+  onceHint: {
+    ja: "どちらを開いても保存先は変わりません。アプリの追加は移動先で確認できます。",
+    en: "Opening either dashboard keeps your saved destination. Review the app before adding it there.",
+  },
   openInTakosumi: {
     ja: "Takosumi（app.takosumi.com）で開く",
     en: "Open in Takosumi (app.takosumi.com)",

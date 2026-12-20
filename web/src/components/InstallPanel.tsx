@@ -39,9 +39,7 @@ export const InstallPanel: Component<{
     );
   const [customOrigin, setCustomOrigin] = createSignal(getTakosOrigin());
   const [editing, setEditing] = createSignal(false);
-  const [draft, setDraft] = createSignal(
-    effectiveTakosOrigin(getTakosOrigin()),
-  );
+  const [draft, setDraft] = createSignal(effectiveTakosOrigin(customOrigin()));
   const [originErr, setOriginErr] = createSignal(false);
   const [copyStatus, setCopyStatus] = createSignal<"" | "copied" | "failed">(
     "",
@@ -58,7 +56,9 @@ export const InstallPanel: Component<{
   const isCustomOrigin = () =>
     Boolean(customOrigin() && customOrigin() !== defaultOrigin);
 
+  let copyAttempt = 0;
   const clearCopyStatus = () => {
+    copyAttempt++;
     if (copyTimer) {
       clearTimeout(copyTimer);
       copyTimer = undefined;
@@ -70,7 +70,7 @@ export const InstallPanel: Component<{
     clearCopyStatus();
   });
   onCleanup(() => {
-    if (copyTimer) clearTimeout(copyTimer);
+    clearCopyStatus();
   });
 
   const installUrl = () =>
@@ -121,12 +121,15 @@ export const InstallPanel: Component<{
   const copy = async () => {
     const url = installUrl();
     if (!url) return;
-    if (copyTimer) clearTimeout(copyTimer);
+    clearCopyStatus();
+    const attempt = copyAttempt;
     try {
       await navigator.clipboard.writeText(url);
+      if (attempt !== copyAttempt) return;
       setCopyStatus("copied");
       copyTimer = setTimeout(() => setCopyStatus(""), 2000);
     } catch {
+      if (attempt !== copyAttempt) return;
       setCopyStatus("failed");
       copyTimer = setTimeout(() => setCopyStatus(""), 3000);
     }
@@ -250,21 +253,51 @@ export const InstallPanel: Component<{
               rel="noreferrer noopener"
             >
               {isCustomOrigin()
-                ? t("openInTakos", props.locale)
+                ? t("openInTakos", props.locale).replace(
+                    "{host}",
+                    new URL(targetOrigin()).host,
+                  )
                 : defaultLabel()}{" "}
               ↗
             </a>
-            <button type="button" class="btn btn-secondary" onClick={copy}>
+            <Show when={isCustomOrigin()}>
+              <a
+                class="btn btn-secondary"
+                href={buildInstallUrl(
+                  defaultOrigin,
+                  props.listing,
+                  new URL(window.location.href),
+                )}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                {defaultLabel()} ↗
+              </a>
+            </Show>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              onClick={copy}
+              aria-describedby="install-target-origin"
+            >
               {copyStatus() === "copied"
                 ? t("copied", props.locale)
-                : t("copyLink", props.locale)}
+                : t(
+                    isCustomOrigin() ? "copySavedLink" : "copyLink",
+                    props.locale,
+                  )}
             </button>
           </div>
           <div class="install-target-row">
             <span class="install-target-label">
-              {t("installTarget", props.locale)}
+              {t(
+                isCustomOrigin() ? "savedTarget" : "installTarget",
+                props.locale,
+              )}
             </span>
-            <span class="install-target-origin mono">{targetOrigin()}</span>
+            <span id="install-target-origin" class="install-target-origin mono">
+              {targetOrigin()}
+            </span>
             <button
               ref={changeBtnRef}
               type="button"
@@ -283,20 +316,6 @@ export const InstallPanel: Component<{
               {t("change", props.locale)}
             </button>
           </div>
-          <Show when={isCustomOrigin()}>
-            <a
-              class="linklike"
-              href={buildInstallUrl(
-                defaultOrigin,
-                props.listing,
-                new URL(window.location.href),
-              )}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              {defaultLabel()} ↗
-            </a>
-          </Show>
           <Show when={copyStatus() === "failed"}>
             <p class="field-error install-error" role="alert">
               {t("copyFailed", props.locale)}
@@ -305,7 +324,11 @@ export const InstallPanel: Component<{
           <span class="sr-only" aria-live="polite">
             {copyStatus() === "copied" ? t("copied", props.locale) : ""}
           </span>
-          <p class="install-hint">{t("installHint", props.locale)}</p>
+          <p class="install-hint">
+            {isCustomOrigin()
+              ? t("onceHint", props.locale)
+              : t("installHint", props.locale)}
+          </p>
         </Show>
       </Show>
     </div>
