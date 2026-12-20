@@ -14,6 +14,7 @@ import { describe, expect, test } from "bun:test";
 import {
   canonicalCollisionAuditSql,
   migrationManifest,
+  migrationConfigSource,
   requireMigrationPrefix,
   parseRealizedConfig,
   realizedOrigin,
@@ -143,6 +144,21 @@ pattern = "staging-a.takosumi.example.net"
     expect(sql).toContain("'collision'");
     expect(sql).toMatch(/^WITH RECURSIVE/);
     expect(sql).not.toMatch(/\b(?:ALTER|CREATE|DROP|INSERT|UPDATE|DELETE)\b/u);
+  });
+
+  test("the ledger view accepts the checked-in path and changes only one literal assignment", () => {
+    const dir = "/workspace/$1/migrations";
+    const source = `[[d1_databases]]\r\n  migrations_dir = "${dir}"  \r\nbinding = "DB"\r\n`;
+    expect(migrationConfigSource(source, dir)).toBe(source);
+    expect(
+      migrationConfigSource(source.replace(`"${dir}"`, "'../migrations'"), dir),
+    ).toBe(source);
+    expect(() => migrationConfigSource("", dir)).toThrow();
+    expect(() => migrationConfigSource(source + source, dir)).toThrow();
+    expect(() =>
+      migrationConfigSource(source.replace('"DB"', '"OTHER"'), dir),
+    ).toThrow();
+    expect(() => migrationConfigSource(source, "relative")).toThrow();
   });
 
   test("requires the exact pending suffix and reviews its canonical manifest", () => {
