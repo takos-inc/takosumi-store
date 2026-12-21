@@ -41,6 +41,7 @@ import {
 } from "./official-listing-source.ts";
 
 const t = (ja: string, en: string): LocalizedText => ({ ja, en });
+const edgeBadge = t("Takoform Edge 用", "For Takoform Edge");
 const NOW = "2026-07-07T00:00:00.000Z";
 const publisher = { handle: "tako", displayName: "Takos" } as const;
 const RETIRED_OFFICIAL_IDS = ["tako/office", "tako/computer"] as const;
@@ -88,7 +89,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "Takoserver の無料枠ですぐ試せる、KV カウンター付きの最小 Edge アプリです。",
         "A minimal portable Edge Worker with a persistent KV counter, ready to try on Takoserver's free tier.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -109,7 +110,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "自分用のコミュニティ / ActivityPub アプリをホストします。",
         "Host a personal community / ActivityPub app.",
       ),
-      badge: t("追加候補", "Installable"),
+      badge: edgeBadge,
     },
   },
   {
@@ -130,7 +131,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "手書き風の図やワイヤーフレームを素早く描けるオープンソースのホワイトボードアプリです。",
         "Open-source virtual whiteboard for sketching hand-drawn diagrams and wireframes.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -151,7 +152,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "画像・PDF・テキスト・JSONなど70種以上の便利なブラウザ完結ツールをまとめてホストできます。",
         "Self-hosted collection of 70+ fast browser utilities for images, PDFs, text, and data.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -172,7 +173,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "よく使うアプリやリンクをすっきり整理できる軽量パーソナルスタートページです。",
         "A clean, lightweight personal startpage and dashboard for organizing your apps and links.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -193,7 +194,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "フローチャート・シーケンス図・ER図をテキストから即座に描ける公式Mermaidエディタです。",
         "Official live editor for creating flowcharts, sequence diagrams, and ER diagrams with Mermaid.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -214,7 +215,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ブラウザ上でドット絵やアニメーション付きスプライトを手軽に作成できるオープンソースのピクセルアートエディタです。",
         "Open-source pixel art and animated sprite editor with layers, live animation preview, and GIF or sprite sheet export.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -235,7 +236,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "レイヤー編集、各種フィルタ、色調補正、描画ツールを備えたブラウザ完結型のオープンソース画像エディタです。",
         "Open-source browser-based photo and layer image editor with filters, color adjustments, and drawing tools.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -256,7 +257,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ブラウザ内の WebAssembly SQLite エンジンで SQL クエリを実行・デバッグ・共有できる軽量なプレイグラウンドです。",
         "Lightweight browser-based SQLite playground powered by WebAssembly for running, debugging, and sharing SQL queries.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -277,7 +278,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "よく使うサービスやブックマーク、ウィジェット、検索バーをまとめて整理できるカスタマイズ性の高いオープンソースのスタートページです。",
         "Customizable open-source startpage and dashboard for organizing apps, bookmarks, widgets, and instant web search.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -298,7 +299,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "JSON、YAML、XML、CSV などの構造化データをインタラクティブなグラフ図へ即座に可視化・検索・型生成できるオープンソースの開発者ツールです。",
         "Open-source developer tool that transforms JSON, YAML, XML, and CSV data into interactive graphs with search and schema generation.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -319,7 +320,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "KeePass 形式（.kdbx）のパスワードデータベースをブラウザ内で安全に閲覧・編集できる、クライアント完結型のオープンソースパスワードマネージャーです。",
         "Client-side open-source password manager compatible with KeePass (.kdbx) databases, running entirely in the browser.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -340,7 +341,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "自分用のオンライン会議・通話・リアルタイム交流アプリをホストします。",
         "Host a personal real-time meeting, voice, and video communication app.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -361,7 +362,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "AI ワークスペースを自分の環境にホストします。",
         "Host the Takos AI workspace in your own environment.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -382,7 +383,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ドキュメント・スライド・シートを 1 つのアプリで使えるオープンソースのオフィススイートです。",
         "Documents, slides, and spreadsheets unified in one self-hostable office suite.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -403,7 +404,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "HTTP API で使えるオブジェクトストレージサービスをホストします。",
         "Host an object storage service with an HTTP API.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -424,7 +425,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "Edge Worker だけで動く軽量 LINE クライアントです。設定から常駐バックグラウンド同期をいつでも ON/OFF でき、初期設定では待機コストゼロで動作します。",
         "Lightweight pure-Edge LINE client. Toggle background sync ON/OFF anytime from Settings; defaults to OFF for zero idle cost.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -445,7 +446,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "暗号化・エンコード・圧縮・ハッシュ計算・データ解析など数百種類の操作をレシピとして組み合わせてブラウザ内で実行できる多機能データ変換ツールです。",
         "The Cyber Swiss Army Knife for encoding, encryption, compression, hashing, and data parsing in the browser with composable drag-and-drop recipes.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -466,7 +467,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "OpenAPI・Swagger・AsyncAPI 仕様書を YAML / JSON で編集・検証しながら、リアルタイムに API ドキュメントをプレビューできるブラウザ完結型エディタです。",
         "An interactive browser-based editor and validator for designing OpenAPI, Swagger, and AsyncAPI specifications with live API documentation preview.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -487,7 +488,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "Mozilla 製 PDF.js によるブラウザ完結型 PDF ビューアーです。ローカルの PDF ファイルを開いて閲覧・検索・ハイライト・手描き注釈・保存ができ、日本語 UI にも対応します。",
         "A browser-based PDF viewer and annotator powered by Mozilla PDF.js for opening, searching, highlighting, annotating, and saving local PDF documents.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -508,7 +509,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "正規表現の構造を視覚的な図として表示しながら、対話的に編集・テストできるオープンソースの正規表現ビジュアライザ＆エディタです。日本語 UI にも対応します。",
         "An interactive visual regular expression editor and diagram visualizer for understanding, editing, and testing regex patterns in the browser.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -529,7 +530,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ONNX・PyTorch・TensorFlow・CoreML・Safetensors・GGUF などのニューラルネットワーク／機械学習モデル構造をブラウザ内で可視化・検査できるビューアーです。",
         "A browser-based visualizer for inspecting neural network, deep learning, and machine learning models including ONNX, PyTorch, TensorFlow, CoreML, Safetensors, and GGUF.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -550,7 +551,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "SVGO をブラウザから直感的に操作できるオープンソースの SVG 最適化・検査ツールです。リアルタイムプレビューやコード比較、gzip 圧縮後のサイズ確認を行いながら SVG を軽量化できます。",
         "An open-source visual SVG optimizer and inspector powered by SVGO, with live preview, markup comparison, gzipped size savings, and fine-grained optimization controls in the browser.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -571,7 +572,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "Vega と Vega-Lite の仕様をライブ編集してインタラクティブなデータ可視化グラフを作成・検証できるオープンソース IDE です。サンプルギャラリー、データセット、SVG・PNG 書き出しに対応します。",
         "An open-source interactive IDE for authoring, debugging, and visualizing Vega and Vega-Lite chart specifications in the browser, with curated examples, built-in datasets, and SVG/PNG export.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -592,7 +593,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "タスク管理、カンバンボード、日次プランナー、ポモドーロタイマー、作業時間記録を一つにまとめたオフライン対応のオープンソース生産性アプリです。日本語 UI にも対応します。",
         "An open-source offline-first task manager, Kanban planner, Pomodoro focus timer, and time tracker that runs entirely in the browser with multilingual UI including English and Japanese.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -613,7 +614,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ブラウザ上で完結する非線形パーソナル Wiki・ノートアプリです。Markdown やコードハイライト、ブラウザ内ローカル保存（localStorage）、単一 HTML ファイルでのバックアップ書き出しに対応します。",
         "An open-source non-linear personal web notebook and wiki built from TiddlyWiki5, preloaded with Markdown support, syntax highlighting, browser localStorage persistence, and single-file HTML export.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -634,7 +635,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ブラウザ上でチップチューンやインストゥルメンタル楽曲を直感的に作曲・再生できるオープンソースの音楽シンセサイザー＆シーケンサーです。WAV・MIDI・JSON 書き出しや URL 共有に対応します。",
         "An open-source browser-based instrumental and chiptune music synthesizer and multi-track pattern sequencer powered by Web Audio, supporting WAV, MIDI, and JSON export plus URL sharing.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -655,7 +656,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "SQLite FTS5 全文検索・[[wiki-link]] バックリンク・Streamable-HTTP MCP を備えた Pure-Edge Markdown ノート＆ナレッジ Wiki です。",
         "A pure-edge Markdown notes and knowledge wiki with SQLite FTS5 full-text search, [[wiki-link]] backlinks, and a Streamable-HTTP MCP server.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -676,7 +677,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "SQLite FTS5 検索・あとで読む管理・クリック計測付き短縮 URL (/s/:slug)・MCP サーバを備えた Pure-Edge ブックマークアプリです。",
         "A pure-edge bookmarks, read-later manager, and branded short URL service (/s/:slug) with SQLite FTS5 search, Netscape/JSON import-export, and MCP.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -697,7 +698,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ブラウザ側 WebCrypto AES-256-GCM 暗号化（#fragment 鍵保持）・1回限り削除・TTL 自動失効・MCP を備えたゼロ知識ペースト＆ファイル共有アプリです。",
         "A zero-knowledge encrypted pastebin and temporary file drop (up to 10 MiB) using client-side WebCrypto AES-256-GCM with #fragment keys, atomic burn-after-read, TTL cleanup, and MCP.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -718,7 +719,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "プロジェクト管理・SQLite FTS5 全文検索・期限＆予定ビュー・RFC 5545 .ics カレンダー出力・Streamable-HTTP MCP を備えた Pure-Edge タスク＆スケジュール管理アプリです。",
         "A pure-edge task manager and lightweight schedule tracker with projects, SQLite FTS5 search, RFC 5545 .ics calendar export, and a Streamable-HTTP MCP server.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -739,7 +740,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "公開共有フォーム・ハニーポット＆レート制限・CSV/JSON エクスポート・SSRF 対策済み Webhook・Streamable-HTTP MCP を備えた Pure-Edge フォームビルダー＆回答収集アプリです。",
         "A pure-edge form builder and submission collector with public shareable links, honeypot and rate-limit protection, CSV/JSON export, SSRF-safe webhooks, and a Streamable-HTTP MCP server.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -760,7 +761,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "RSS 2.0 / Atom 1.0 対応のセルフホスト型 Pure-Edge フィードリーダー。SQLite FTS5 全文検索・XSS 安全レンダリング・AI ダイジェスト MCP・オプトイン定期同期（既定アイドル課金ゼロ）を備えています。",
         "A pure-edge self-hosted RSS 2.0 and Atom 1.0 feed reader with SQLite FTS5 search, XSS-safe rendering, AI digest MCP tools, and opt-in background sync ($0 idle cost by default).",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -781,7 +782,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "Cookie 不使用・日次ローテーション暗号ソルト・2 KB 未満の軽量スクリプト・モノクロダッシュボード・CSV/JSON エクスポート・Streamable-HTTP MCP を備えたプライバシー重視の Pure-Edge Web アナリティクスです。",
         "A cookie-less, privacy-first pure-edge web analytics service with daily rotating cryptographic salts, a < 2 KB embeddable tracker script, a calm monochrome owner dashboard, formula-safe CSV/JSON export, and a Streamable-HTTP MCP server.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -802,7 +803,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "OpenAPI 3.1 / 3.0 や Swagger 仕様書を貼り付け・読み込みして、美しい API リファレンス表示とインタラクティブなリクエスト検証を行えるブラウザ完結型クライアントです。",
         "A self-contained OpenAPI & REST API reference viewer and interactive test client powered by Scalar, supporting YAML/JSON spec editing, multiple themes, and zero external CDN calls.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -823,7 +824,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "GraphQL クエリの補完・実行、変数・カスタムヘッダー設定、ドキュメントエクスプローラーを備えたオープンソースの GraphQL IDE です。オフライン練習用スキーマと任意の外部エンドポイント接続に対応します。",
         "The official open-source GraphQL IDE with query autocomplete, variables and HTTP headers editors, schema documentation explorer, built-in offline demo schema, and configurable live endpoint URL.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -844,7 +845,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "2つのテキストのリアルタイム比較と、git diff / .patch ファイルの複数ファイル差分表示をブラウザ内で完結できる高機能 Diff ビューアです。Side-by-Side / Unified 切替やダーク・ライトテーマに対応します。",
         "A rich offline side-by-side and unified diff viewer powered by diff2html and jsdiff, supporting live text-vs-text comparison and multi-file git diff / .patch inspection with dark and light themes.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -865,7 +866,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "シンプルなテキスト記法から UML クラス図やアーキテクチャ図を高速に描画できるブラウザ完結型ダイアグラムエディタです。SVG・PNG 出力や複数ファイル管理にも対応します。",
         "A fast browser-based UML and architecture diagram editor that renders sassy diagrams from concise plain-text syntax with instant live preview and SVG/PNG export.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -886,7 +887,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "Markdown でスライドを作成し、Reveal.js のライブプレビュー・スピーカーノート・フルスクリーン発表・単一 HTML 書き出しまでブラウザ内で完結できるプレゼンテーションスタジオです。",
         "A self-contained Markdown slide deck editor powered by Reveal.js with live slide preview, speaker notes, offline themes, fullscreen presenter mode, and standalone HTML export.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -907,7 +908,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "Markdown をリアルタイムでズーム・折りたたみ可能なインタラクティブ SVG マインドマップに変換できるオープンソースエディタです。テンプレートや SVG / HTML 書き出しに対応します。",
         "An open-source Markdown-to-mindmap editor powered by markmap/markmap with live split-pane editing, zoomable interactive SVG trees, branch folding, and standalone SVG/HTML export.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -928,7 +929,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ドラッグ操作で直感的に CSS Grid レイアウトを設計し、CSS・Tailwind CSS・HTML コードを即時生成できるオープンソースのビジュアルグリッドエディタです。",
         "An open-source visual CSS Grid layout generator based on sdras/cssgridgenerator with click-and-drag region drawing, editable track sizing, presets, and instant CSS Grid & Tailwind CSS export.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -949,7 +950,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "ブラウザ上で .glb / .gltf 3D モデルをドラッグ＆ドロップして確認・検査できるオープンソースビューアです。ワイヤーフレーム表示、スタジオ照明、アニメーション再生、シーングラフ統計に対応します。",
         "An open-source offline 3D glTF / GLB model viewer and inspector powered by Three.js and inspired by donmccurdy/three-gltf-viewer, with local Draco decoding, lighting rigs, wireframe inspection, animation controls, and scene statistics.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -970,7 +971,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "OpenType / TrueType / WOFF フォントのグリフ構造、ベジェ制御点、メトリクス、カーニング、SFNT テーブルをブラウザ上で検査・SVG 書き出しできるオープンソースツールです。",
         "An open-source OpenType, TrueType, and WOFF font & glyph inspector powered by opentype.js, featuring Bezier control-point anatomy, metric guides, kerning inspection, SFNT tables, and live type waterfalls.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -998,7 +999,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "OKLCH・Display P3 の広色域ガマットマップ上で知覚的に均一なカラーパレットを生成し、WCAG 2.1 と APCA コントラスト比を検証して CSS / Tailwind / JSON トークンへ書き出せるオープンソーススタジオです。",
         "An open-source OKLCH & Display P3 color palette generator and WCAG 2.1 / APCA contrast studio powered by colorjs.io, with 2D gamut visualization, 11-step perceptual scales, and CSS/Tailwind/JSON token export.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -1019,7 +1020,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
         "Git Smart HTTP・コードブラウザ・Issue・PR・リリース・Webhook・MCP を備えた、Pure-Edge 構成で動くセルフホスト可能な Git ホスティングサービスです。",
         "A pure-edge collaborative Git hosting service with Git Smart HTTP, code browser, issues, pull requests, releases, webhooks, and a Streamable HTTP MCP server.",
       ),
-      badge: t("すぐ試せる", "Quick start"),
+      badge: edgeBadge,
     },
   },
   {
@@ -1227,9 +1228,6 @@ async function officialListing(
       : {}),
     ...(Object.keys(record(overrides.description)).length > 0
       ? { description: overrides.description }
-      : {}),
-    ...(Object.keys(record(overrides.badge)).length > 0
-      ? { badge: overrides.badge }
       : {}),
     source: officialListingSource({ git: source.git, path: source.path }, meta),
     ...(rehostedIconUrl ? { iconUrl: rehostedIconUrl } : {}),

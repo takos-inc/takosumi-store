@@ -17,6 +17,14 @@
 import type { Listing } from "../../../spec/listing.ts";
 import type { ListingV2 } from "../../../spec/v2/listing.ts";
 
+// A reviewed path is a discovery hint only. The dashboard checks the
+// selected source and the user's connections before installation.
+export function installHintKey(source: ListingV2["source"]) {
+  return source.path === "deploy/takoform-edge-v1"
+    ? "edgeModuleHint"
+    : "compatibilityHint";
+}
+
 export function buildInstallUrl(
   takosOrigin: string,
   listing: Listing | ListingV2,

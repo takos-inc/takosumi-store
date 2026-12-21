@@ -10,7 +10,7 @@ const PRESENTATION_KEYS = [
   "suggestedName",
   "name",
   "description",
-  "badge",
+  // The official badge describes the reviewed target or development status.
 ] as const;
 
 const MODULE_KEYS = ["kind", "surface", "provider"] as const;

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { installHintKey } from "../web/src/lib/install-link.ts";
 import { OFFICIAL_SOURCES } from "../scripts/load-official-listings.ts";
 import {
   officialListingMetadataOverrides,
@@ -8,6 +9,22 @@ import {
 } from "../scripts/official-listing-source.ts";
 
 describe("official listing source authority", () => {
+  test("the reviewed Edge apps describe connection requirements before handoff", () => {
+    for (const slug of ["yurucommu", "takos", "vyline", "takos-storage"]) {
+      const app = OFFICIAL_SOURCES.find((item) => item.slug === slug)!;
+      expect(app.display.badge.en).toBe("For Takoform Edge");
+      expect(installHintKey({ git: app.git, path: app.path })).toBe(
+        "edgeModuleHint",
+      );
+    }
+    const git = "https://github.com/example/app";
+    expect(installHintKey({ git })).toBe("compatibilityHint");
+    expect(installHintKey({ git, path: "." })).toBe("compatibilityHint");
+    expect(installHintKey({ git, path: "deploy/docker" })).toBe(
+      "compatibilityHint",
+    );
+  });
+
   test("official listing SQL retains each reviewed root and nested module path, provider, category, and availability", () => {
     const manifestOnlyEnv = {
       ...process.env,
@@ -577,6 +594,7 @@ describe("official listing source authority", () => {
         },
         {
           modulePath: "deploy/opentofu",
+          badge: { ja: "すぐ試せる", en: "Quick start" },
           provider: "cloudflare",
           kind: "worker",
           surface: "service",

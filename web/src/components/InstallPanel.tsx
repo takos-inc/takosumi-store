@@ -8,7 +8,7 @@ import {
 import type { ListingV2 } from "../../../spec/v2/listing.ts";
 import type { Locale } from "../../../spec/api.ts";
 import { t } from "../lib/i18n.ts";
-import { buildInstallUrl } from "../lib/install-link.ts";
+import { buildInstallUrl, installHintKey } from "../lib/install-link.ts";
 import {
   clearTakosOrigin,
   defaultTakosOrigin,
@@ -28,6 +28,7 @@ import {
 export const InstallPanel: Component<{
   listing: ListingV2;
   locale: Locale;
+  refreshing: boolean;
 }> = (props) => {
   const defaultOrigin = defaultTakosOrigin();
   const defaultLabel = () =>
@@ -74,11 +75,13 @@ export const InstallPanel: Component<{
   });
 
   const installUrl = () =>
-    buildInstallUrl(
-      targetOrigin(),
-      props.listing,
-      new URL(window.location.href),
-    );
+    props.refreshing
+      ? undefined
+      : buildInstallUrl(
+          targetOrigin(),
+          props.listing,
+          new URL(window.location.href),
+        );
 
   const cancelEdit = () => {
     setDraft(targetOrigin());
@@ -172,6 +175,9 @@ export const InstallPanel: Component<{
           </div>
         }
       >
+        <p class="install-hint">
+          {t(installHintKey(props.listing.source), props.locale)}
+        </p>
         <Show
           when={!editing()}
           fallback={
@@ -248,6 +254,7 @@ export const InstallPanel: Component<{
             <a
               ref={openLinkRef}
               class="btn btn-primary btn-lg"
+              aria-disabled={props.refreshing || undefined}
               href={installUrl()}
               target="_blank"
               rel="noreferrer noopener"
@@ -260,7 +267,7 @@ export const InstallPanel: Component<{
                 : defaultLabel()}{" "}
               ↗
             </a>
-            <Show when={isCustomOrigin()}>
+            <Show when={isCustomOrigin() && !props.refreshing}>
               <a
                 class="btn btn-secondary"
                 href={buildInstallUrl(
@@ -277,6 +284,7 @@ export const InstallPanel: Component<{
             <button
               type="button"
               class="btn btn-secondary"
+              disabled={props.refreshing}
               onClick={copy}
               aria-describedby="install-target-origin"
             >

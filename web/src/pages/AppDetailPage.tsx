@@ -451,7 +451,11 @@ export const AppDetailPage: Component = () => {
                 </div>
               </header>
 
-              <InstallPanel listing={l()} locale={locale()} />
+              <InstallPanel
+                listing={l()}
+                locale={locale()}
+                refreshing={fetched.loading}
+              />
 
               <Show when={pick(l().description, locale()).trim()}>
                 {(desc) => (
