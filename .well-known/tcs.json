@@ -13,12 +13,12 @@
     "en": "Edge Counter (Starter)"
   },
   "description": {
-    "ja": "Takoserver の無料枠ですぐ試せる、KV カウンター付きの最小 Edge アプリです。",
-    "en": "A minimal portable Edge Worker with a persistent KV counter, ready to try on Takoserver's free tier."
+    "ja": "Takoform Edge 対応の接続先へ導入できる、KV カウンター付きの最小ポータブル Edge アプリです。",
+    "en": "A minimal portable Edge Worker with a persistent KV counter for Takoform Edge connections."
   },
   "badge": {
-    "ja": "すぐ試せる",
-    "en": "Quick start"
+    "ja": "Takoform Edge 用",
+    "en": "For Takoform Edge"
   },
   "iconUrl": "examples/edge-starter/icon.svg"
 }

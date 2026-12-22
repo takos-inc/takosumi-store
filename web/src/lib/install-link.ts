@@ -17,12 +17,22 @@
 import type { Listing } from "../../../spec/listing.ts";
 import type { ListingV2 } from "../../../spec/v2/listing.ts";
 
+const OFFICIAL_EDGE_STARTER_REPOS = new Set([
+  "https://github.com/takos-inc/takosumi-store",
+  "https://github.com/takos-inc/takosumi-store.git",
+]);
+
 // A reviewed path is a discovery hint only. The dashboard checks the
 // selected source and the user's connections before installation.
 export function installHintKey(source: ListingV2["source"]) {
-  return source.path === "deploy/takoform-edge-v1"
-    ? "edgeModuleHint"
-    : "compatibilityHint";
+  if (
+    source.path === "deploy/takoform-edge-v1" ||
+    (source.path === "examples/edge-starter" &&
+      OFFICIAL_EDGE_STARTER_REPOS.has(source.git.trim()))
+  ) {
+    return "edgeModuleHint";
+  }
+  return "compatibilityHint";
 }
 
 export function buildInstallUrl(

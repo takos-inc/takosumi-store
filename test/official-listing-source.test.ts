@@ -10,17 +10,39 @@ import {
 
 describe("official listing source authority", () => {
   test("the reviewed Edge apps describe connection requirements before handoff", () => {
-    for (const slug of ["yurucommu", "takos", "vyline", "takos-storage"]) {
+    for (const slug of [
+      "edge-starter",
+      "yurucommu",
+      "takos",
+      "vyline",
+      "takos-storage",
+      "yurumeet",
+      "excalidraw",
+      "omni-tools",
+      "mermaid-live-editor",
+      "piskel",
+      "minipaint",
+      "sqlime",
+      "json-crack",
+      "keeweb",
+    ]) {
       const app = OFFICIAL_SOURCES.find((item) => item.slug === slug)!;
       expect(app.display.badge.en).toBe("For Takoform Edge");
       expect(installHintKey({ git: app.git, path: app.path })).toBe(
         "edgeModuleHint",
+      );
+      expect(app.display.description.ja).not.toContain("無料枠");
+      expect(app.display.description.en.toLowerCase()).not.toContain(
+        "free tier",
       );
     }
     const git = "https://github.com/example/app";
     expect(installHintKey({ git })).toBe("compatibilityHint");
     expect(installHintKey({ git, path: "." })).toBe("compatibilityHint");
     expect(installHintKey({ git, path: "deploy/docker" })).toBe(
+      "compatibilityHint",
+    );
+    expect(installHintKey({ git, path: "examples/edge-starter" })).toBe(
       "compatibilityHint",
     );
   });
