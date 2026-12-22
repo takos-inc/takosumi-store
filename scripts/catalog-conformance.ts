@@ -11,17 +11,20 @@
  *    with no path traversal or symlinks).
  * 3. `.well-known/takosumi.json` (when present) `outputName` and `originOutput`
  *    references match declared non-sensitive, non-ephemeral `output` blocks.
- * 4. Rotatable Edge 1.0.0 resources (`edge_worker_bundle`,
+ * 4. Under Edge 1.0.1, rotatable Edge 1.0.0 resources (`edge_worker_bundle`,
  *    `edge_static_asset_bundle`, `edge_worker_version`,
  *    `edge_sqlite_migration_set`, `edge_sqlite_migration_application`) declare
  *    direct child `lifecycle { create_before_destroy = true }` blocks and
- *    content-addressed names, and no module file calls volatile drift-inducing
- *    functions (`timestamp()`, `uuid()`, `plantimestamp()`).
+ *    content-addressed names. Under Edge 2.0.0, `edge_worker` and
+ *    `edge_sqlite_migration` update in place without rotation. Under both
+ *    versions, no module file calls volatile drift-inducing functions
+ *    (`timestamp()`, `uuid()`, `plantimestamp()`).
  * 5. Declared `worker_manifest_url` / `assets_manifest_url` /
  *    `schema_manifest_url` defaults and every file referenced inside those
  *    manifests are reachable over direct HTTP 200 (`redirect: "manual"`,
  *    `accept-encoding: identity`, zero redirects) with exact SHA-256 digest
- *    agreement and Takoserver v2.0.0 size/count bounds.
+ *    agreement and Takoserver size/count bounds (`512` files for Edge 1.0.1,
+ *    `2048` files for Edge 2.0.0).
  */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -59,8 +62,23 @@ export const MAX_MANIFEST_BYTES = 1024 * 1024;
 export const MAX_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_AGGREGATE_MANIFEST_BYTES = 128 * 1024 * 1024;
 export const MAX_MANIFEST_FILES = 512;
+export const MAX_EDGE_V2_MANIFEST_FILES = 2048;
 export const MAX_STORE_PAGE_BYTES = 4 * 1024 * 1024;
 const MAX_CHILD_MODULE_DEPTH = 4;
+
+const VALID_WORKER_MODULE_TYPES = new Set([
+  "esm",
+  "wasm",
+  "json",
+  "text",
+  "data",
+]);
+
+const STATIC_HTML_HANDLING_AUTO_MODES = new Set([
+  "auto-trailing-slash",
+  "drop-trailing-slash",
+  "force-trailing-slash",
+]);
 
 export const EDGE_RESOURCE_TO_FORM: Readonly<Record<string, string>> =
   Object.freeze({
@@ -87,6 +105,21 @@ export const EDGE_RESOURCE_TO_FORM: Readonly<Record<string, string>> =
     edge_container_deployment: "ContainerDeployment/1.0.0",
   });
 
+export const EDGE_V2_RESOURCE_TO_FORM: Readonly<Record<string, string>> =
+  Object.freeze({
+    edge_worker: "Worker/2.0.0",
+    edge_custom_domain: "CustomDomain/2.0.0",
+    edge_sqlite_database: "SQLiteDatabase/2.0.0",
+    edge_sqlite_migration: "SQLiteMigration/2.0.0",
+    edge_kv_namespace: "KVNamespace/2.0.0",
+    edge_object_bucket: "ObjectBucket/2.0.0",
+    edge_queue: "Queue/2.0.0",
+    edge_queue_consumer: "QueueConsumer/2.0.0",
+    edge_cron_trigger: "CronTrigger/2.0.0",
+    edge_actor_namespace: "ActorNamespace/2.0.0",
+    edge_container: "Container/2.0.0",
+  });
+
 export const SUPPORTED_EDGE_1_0_1_FORMS: ReadonlySet<string> = new Set([
   "ModuleWorker/1.0.0",
   "WorkerBundle/1.0.0",
@@ -106,11 +139,38 @@ export const SUPPORTED_EDGE_1_0_1_FORMS: ReadonlySet<string> = new Set([
   "ActorNamespace/1.0.0",
 ]);
 
+export const SUPPORTED_EDGE_2_0_0_FORMS: ReadonlySet<string> = new Set(
+  Object.values(EDGE_V2_RESOURCE_TO_FORM),
+);
+
 export const SUPPORTED_EDGE_FORMS_BY_VERSION: Readonly<
   Record<string, ReadonlySet<string>>
 > = Object.freeze({
   [DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION]: SUPPORTED_EDGE_1_0_1_FORMS,
+  "2.0.0": SUPPORTED_EDGE_2_0_0_FORMS,
 });
+
+export function isEdgeV2Version(version: string | null | undefined): boolean {
+  if (!version) return false;
+  const major = Number(version.split(".", 1)[0]);
+  return Number.isSafeInteger(major) && major >= 2;
+}
+
+export function edgeResourceToFormMap(
+  edgeVersion?: string | null,
+): Readonly<Record<string, string>> {
+  return isEdgeV2Version(edgeVersion)
+    ? EDGE_V2_RESOURCE_TO_FORM
+    : EDGE_RESOURCE_TO_FORM;
+}
+
+export function maxManifestFilesForEdgeVersion(
+  edgeVersion?: string | null,
+): number {
+  return isEdgeV2Version(edgeVersion)
+    ? MAX_EDGE_V2_MANIFEST_FILES
+    : MAX_MANIFEST_FILES;
+}
 
 const VOLATILE_CALL_PATTERN = /\b(timestamp|uuid|plantimestamp)\s*\(/gu;
 const CONTENT_HASH_CALL_PATTERN =
@@ -198,6 +258,7 @@ export interface ListingConformanceReport {
   readonly edgeProviderVersion: string | null;
   readonly hasTakosumiManifest: boolean;
   readonly isStaticOnly: boolean;
+  readonly htmlHandling?: string | null;
   readonly notFoundHandling: string | null;
   readonly declaredResources: readonly string[];
   readonly declaredForms: readonly string[];
@@ -237,7 +298,10 @@ export interface ArtifactInspectionOptions {
   readonly checkWorkerAssetsGuard?: boolean;
   readonly checkStaticHtmlRoutes?: boolean;
   readonly isStaticOnly?: boolean;
+  readonly htmlHandling?: string | null;
   readonly notFoundHandling?: string | null;
+  readonly hasDeclaredAssetsBinding?: boolean;
+  readonly edgeVersion?: string | null;
 }
 
 export interface ConformanceDependencies {
@@ -1526,6 +1590,134 @@ export function parseHclAssignments(blockBody: string): Map<string, string> {
 }
 
 /**
+ * Parses top-level `key = <expr>` or `"key" = <expr>` entries inside an HCL
+ * object literal (`{ ... }`), supporting both newline-delimited and
+ * comma-delimited entries while ignoring nested blocks, strings, and heredocs.
+ */
+export function parseHclObjectAttributes(
+  rawExpr: string | undefined,
+): Map<string, string> | null {
+  if (!rawExpr) return null;
+  const clean = stripHclComments(rawExpr).trim();
+  if (!clean.startsWith("{")) return null;
+  let body: string;
+  let endIndex: number;
+  try {
+    ({ body, endIndex } = readBalancedBlock(clean, 0));
+  } catch {
+    return null;
+  }
+  if (endIndex !== clean.length - 1) return null;
+
+  const attrs = new Map<string, string>();
+  let i = 0;
+
+  while (i < body.length) {
+    while (i < body.length && (/\s/u.test(body[i]!) || body[i] === ",")) {
+      i += 1;
+    }
+    if (i >= body.length) break;
+
+    let key: string | null = null;
+    if (body[i] === '"') {
+      const start = i;
+      i += 1;
+      let escaped = false;
+      while (i < body.length) {
+        const ch = body[i]!;
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      key = parseHclStringLiteral(body.slice(start, i));
+    } else {
+      IDENT_STICKY.lastIndex = i;
+      const identMatch = IDENT_STICKY.exec(body);
+      if (identMatch) {
+        key = identMatch[0];
+        i += key.length;
+      }
+    }
+
+    if (key === null) {
+      const nl = body.indexOf("\n", i);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
+
+    while (i < body.length && (body[i] === " " || body[i] === "\t")) i += 1;
+    if ((body[i] !== "=" || body[i + 1] === "=") && body[i] !== ":") {
+      const nl = body.indexOf("\n", i);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
+    i += 1;
+    while (i < body.length && (body[i] === " " || body[i] === "\t")) i += 1;
+
+    const exprStart = i;
+    const stack: HclLexState[] = [{ kind: "code" }];
+    let brace = 0;
+    let paren = 0;
+    let bracket = 0;
+    while (i < body.length) {
+      const stepped = stepHclLexStack(body, i, stack);
+      if (stepped !== null) {
+        i = stepped;
+        continue;
+      }
+      const ch = body[i]!;
+      if (ch === "{") brace += 1;
+      else if (ch === "}") {
+        if (brace === 0 && paren === 0 && bracket === 0) break;
+        brace -= 1;
+      } else if (ch === "(") paren += 1;
+      else if (ch === ")") paren = Math.max(0, paren - 1);
+      else if (ch === "[") bracket += 1;
+      else if (ch === "]") bracket = Math.max(0, bracket - 1);
+      else if (
+        (ch === "\n" || ch === ",") &&
+        brace === 0 &&
+        paren === 0 &&
+        bracket === 0
+      ) {
+        break;
+      }
+      i += 1;
+    }
+
+    attrs.set(key, body.slice(exprStart, i).trim());
+    if (i < body.length && (body[i] === "\n" || body[i] === ",")) {
+      i += 1;
+    }
+  }
+
+  return attrs;
+}
+
+function resolveHclObjectExpr(
+  expr: string | undefined,
+  locals: ReadonlyMap<string, string>,
+  visited = new Set<string>(),
+): Map<string, string> | null {
+  if (!expr) return null;
+  const trimmed = expr.trim();
+  const localMatch = /^local\.([A-Za-z_][A-Za-z0-9_-]*)$/u.exec(trimmed);
+  if (localMatch) {
+    const name = localMatch[1]!;
+    if (visited.has(name)) return null;
+    visited.add(name);
+    return resolveHclObjectExpr(locals.get(name), locals, visited);
+  }
+  return parseHclObjectAttributes(trimmed);
+}
+
+/**
  * Extracts ONLY direct child `lifecycle { ... }` blocks from a `resource`
  * block body (ignoring strings, heredocs, comments, and other nested blocks).
  */
@@ -2687,7 +2879,9 @@ export interface ModuleAuditResult {
   readonly edgeProviderVersion: string | null;
   readonly hasTakosumiManifest: boolean;
   readonly isStaticOnly: boolean;
+  readonly htmlHandling?: string | null;
   readonly notFoundHandling: string | null;
+  readonly hasDeclaredAssetsBinding?: boolean;
   readonly declaredResources: readonly string[];
   readonly declaredForms: readonly string[];
   readonly rotatableResources: readonly string[];
@@ -2740,7 +2934,9 @@ export function auditModuleDirectory(
     edgeProviderVersion,
     hasTakosumiManifest: false,
     isStaticOnly: false,
+    htmlHandling: null,
     notFoundHandling: null,
+    hasDeclaredAssetsBinding: false,
     declaredResources: [],
     declaredForms: [],
     rotatableResources: [],
@@ -2971,13 +3167,30 @@ export function auditModuleDirectory(
   }
 
   // Check 4a + Form inventory across root module and any local relative child modules.
+  const targetEdgeVersion =
+    options.expectedEdgeProviderVersion ??
+    (options.allowedForms
+      ? options.allowedForms.size > 0 &&
+        [...options.allowedForms].every((form) => form.endsWith("/2.0.0"))
+        ? "2.0.0"
+        : DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION
+      : edgeProviderVersion);
+  const isEdgeV2 = isEdgeV2Version(targetEdgeVersion);
+  const resourceToForm = edgeResourceToFormMap(targetEdgeVersion);
+
   const rotatableResources: string[] = [];
   const declaredResourceSet = new Set<string>();
   const declaredFormSet = new Set<string>();
   const unknownEdgeResources = new Set<string>();
   const unconditionalResourceTypes = new Set<string>();
   let hasEmptyHandlers = false;
+  let htmlHandling: string | null = null;
   let notFoundHandling: string | null = null;
+  let edgeV2WorkerCodeCount = 0;
+  let edgeV2WorkerAssetsCount = 0;
+  let edgeV2CodeWorkersWithAssetsBindingCount = 0;
+  let hasUnconditionalEdgeV2Code = false;
+  let hasUnconditionalEdgeV2Assets = false;
   const visitedModuleDirs = new Set<string>([moduleDir]);
 
   const inspectParsedScope = (
@@ -2991,7 +3204,7 @@ export function auditModuleDirectory(
     for (const res of scopeParsed.resources) {
       if (res.type.startsWith("edge_")) {
         declaredResourceSet.add(res.type);
-        const mappedForm = EDGE_RESOURCE_TO_FORM[res.type];
+        const mappedForm = resourceToForm[res.type];
         if (mappedForm) {
           declaredFormSet.add(mappedForm);
         } else {
@@ -3000,11 +3213,13 @@ export function auditModuleDirectory(
       }
 
       const assignments = parseHclAssignments(res.body);
-      if (!assignments.has("count") && !assignments.has("for_each")) {
+      const isUnconditional =
+        !assignments.has("count") && !assignments.has("for_each");
+      if (isUnconditional) {
         unconditionalResourceTypes.add(res.type);
       }
 
-      if (res.type === "edge_worker_version") {
+      if (!isEdgeV2 && res.type === "edge_worker_version") {
         const cleanBody = stripHclComments(res.body);
         if (/\bhandlers\s*=\s*\[\s*\]/u.test(cleanBody)) {
           hasEmptyHandlers = true;
@@ -3017,7 +3232,56 @@ export function auditModuleDirectory(
         }
       }
 
-      if (!ROTATABLE_EDGE_RESOURCE_TYPES.has(res.type)) continue;
+      if (isEdgeV2 && res.type === "edge_worker") {
+        const specAttrs = resolveHclObjectExpr(
+          assignments.get("spec"),
+          scopeParsed.locals,
+        );
+        const codeExpr = specAttrs?.get("code");
+        const hasCode = codeExpr !== undefined && codeExpr !== "null";
+        const assetsExpr = specAttrs?.get("assets");
+        const hasAssets = assetsExpr !== undefined && assetsExpr !== "null";
+        if (hasCode) {
+          edgeV2WorkerCodeCount += 1;
+          if (isUnconditional) hasUnconditionalEdgeV2Code = true;
+        }
+        if (hasAssets) {
+          edgeV2WorkerAssetsCount += 1;
+          if (isUnconditional) hasUnconditionalEdgeV2Assets = true;
+          const assetsAttrs = resolveHclObjectExpr(
+            assetsExpr,
+            scopeParsed.locals,
+          );
+          if (assetsAttrs) {
+            if (htmlHandling === null) {
+              if (assetsAttrs.has("html_handling")) {
+                htmlHandling = parseHclStringLiteral(
+                  assetsAttrs.get("html_handling"),
+                );
+              } else {
+                htmlHandling = "auto-trailing-slash";
+              }
+            }
+            if (notFoundHandling === null) {
+              if (assetsAttrs.has("not_found_handling")) {
+                notFoundHandling = parseHclStringLiteral(
+                  assetsAttrs.get("not_found_handling"),
+                );
+              } else {
+                notFoundHandling = "none";
+              }
+            }
+            if (
+              hasCode &&
+              parseHclStringLiteral(assetsAttrs.get("binding")) === "ASSETS"
+            ) {
+              edgeV2CodeWorkersWithAssetsBindingCount += 1;
+            }
+          }
+        }
+      }
+
+      if (isEdgeV2 || !ROTATABLE_EDGE_RESOURCE_TYPES.has(res.type)) continue;
       const address = `${scopePrefix}${res.type}.${res.name}`;
       rotatableResources.push(address);
       const lifecycles = extractLifecycleBlocks(res.body);
@@ -3182,10 +3446,16 @@ export function auditModuleDirectory(
     }
   }
 
-  const isStaticOnly =
-    declaredResourceSet.has("edge_static_asset_bundle") &&
-    !declaredResourceSet.has("edge_worker_bundle") &&
-    hasEmptyHandlers;
+  const isStaticOnly = isEdgeV2
+    ? edgeV2WorkerAssetsCount > 0 && edgeV2WorkerCodeCount === 0
+    : declaredResourceSet.has("edge_static_asset_bundle") &&
+      !declaredResourceSet.has("edge_worker_bundle") &&
+      hasEmptyHandlers;
+
+  const hasDeclaredAssetsBinding =
+    isEdgeV2 &&
+    edgeV2WorkerCodeCount > 0 &&
+    edgeV2CodeWorkersWithAssetsBindingCount === edgeV2WorkerCodeCount;
 
   // Check 5 (extraction): worker_manifest_*, assets_manifest_*, and schema_manifest_* variable defaults.
   const artifactPins: {
@@ -3194,37 +3464,71 @@ export function auditModuleDirectory(
     sha256: string;
   }[] = [];
 
-  const hasWorkerBundle = unconditionalResourceTypes.has("edge_worker_bundle");
-  const hasAssetsBundle = unconditionalResourceTypes.has(
-    "edge_static_asset_bundle",
-  );
-  const hasSchemaSet = unconditionalResourceTypes.has(
-    "edge_sqlite_migration_set",
-  );
+  const hasWorkerBundle = isEdgeV2
+    ? hasUnconditionalEdgeV2Code
+    : unconditionalResourceTypes.has("edge_worker_bundle");
+  const hasAssetsBundle = isEdgeV2
+    ? hasUnconditionalEdgeV2Assets
+    : unconditionalResourceTypes.has("edge_static_asset_bundle");
+  const hasSchemaSet = isEdgeV2
+    ? unconditionalResourceTypes.has("edge_sqlite_migration")
+    : unconditionalResourceTypes.has("edge_sqlite_migration_set");
 
-  for (const [kind, required, resourceType, urlVar, shaVar] of [
-    [
-      "worker",
-      hasWorkerBundle,
-      "edge_worker_bundle",
-      "worker_manifest_url",
-      "worker_manifest_sha256",
-    ],
-    [
-      "assets",
-      hasAssetsBundle,
-      "edge_static_asset_bundle",
-      "assets_manifest_url",
-      "assets_manifest_sha256",
-    ],
-    [
-      "schema",
-      hasSchemaSet,
-      "edge_sqlite_migration_set",
-      "schema_manifest_url",
-      "schema_manifest_sha256",
-    ],
-  ] as const) {
+  const manifestRequirements = isEdgeV2
+    ? ([
+        [
+          "worker",
+          hasWorkerBundle,
+          "edge_worker",
+          "worker_manifest_url",
+          "worker_manifest_sha256",
+        ],
+        [
+          "assets",
+          hasAssetsBundle,
+          "edge_worker",
+          "assets_manifest_url",
+          "assets_manifest_sha256",
+        ],
+        [
+          "schema",
+          hasSchemaSet,
+          "edge_sqlite_migration",
+          "schema_manifest_url",
+          "schema_manifest_sha256",
+        ],
+      ] as const)
+    : ([
+        [
+          "worker",
+          hasWorkerBundle,
+          "edge_worker_bundle",
+          "worker_manifest_url",
+          "worker_manifest_sha256",
+        ],
+        [
+          "assets",
+          hasAssetsBundle,
+          "edge_static_asset_bundle",
+          "assets_manifest_url",
+          "assets_manifest_sha256",
+        ],
+        [
+          "schema",
+          hasSchemaSet,
+          "edge_sqlite_migration_set",
+          "schema_manifest_url",
+          "schema_manifest_sha256",
+        ],
+      ] as const);
+
+  for (const [
+    kind,
+    required,
+    resourceType,
+    urlVar,
+    shaVar,
+  ] of manifestRequirements) {
     const urlDefault = parsed.variables.get(urlVar)?.defaultString ?? null;
     const shaDefault = parsed.variables.get(shaVar)?.defaultString ?? null;
     if (required && (!urlDefault || !shaDefault)) {
@@ -3252,7 +3556,9 @@ export function auditModuleDirectory(
     edgeProviderVersion,
     hasTakosumiManifest,
     isStaticOnly,
+    htmlHandling,
     notFoundHandling,
+    hasDeclaredAssetsBinding,
     declaredResources,
     declaredForms,
     rotatableResources,
@@ -3444,7 +3750,8 @@ export async function verifyArtifactManifests(
   const maxFileBytes = limits.maxFileBytes ?? MAX_ARTIFACT_FILE_BYTES;
   const maxAggregateBytes =
     limits.maxAggregateBytes ?? MAX_AGGREGATE_MANIFEST_BYTES;
-  const maxFiles = limits.maxFiles ?? MAX_MANIFEST_FILES;
+  const maxFiles =
+    limits.maxFiles ?? maxManifestFilesForEdgeVersion(inspection.edgeVersion);
   const retryOptions = {
     maxRetries: limits.maxRetries ?? DEFAULT_ARTIFACT_MAX_RETRIES,
     retryDelayMs: limits.retryDelayMs ?? DEFAULT_ARTIFACT_RETRY_DELAY_MS,
@@ -3525,17 +3832,26 @@ export async function verifyArtifactManifests(
       url?: unknown;
       sha256?: unknown;
       mediaType?: unknown;
+      moduleType?: unknown;
     }>;
 
     if (pin.kind === "worker") {
+      const entrypointEntry =
+        typeof parsedManifest.entrypoint === "string"
+          ? fileEntries.find(
+              (entry) => entry?.path === parsedManifest.entrypoint,
+            )
+          : undefined;
       if (
         typeof parsedManifest.entrypoint !== "string" ||
         validateManifestRelativePath(parsedManifest.entrypoint) !== null ||
-        !fileEntries.some((entry) => entry?.path === parsedManifest.entrypoint)
+        !entrypointEntry ||
+        (entrypointEntry.moduleType !== undefined &&
+          entrypointEntry.moduleType !== "esm")
       ) {
         violations.push({
           code: "worker_manifest_missing_entrypoint",
-          message: `${pin.url} entrypoint "${String(parsedManifest.entrypoint ?? "")}" does not match any valid file entry`,
+          message: `${pin.url} entrypoint "${String(parsedManifest.entrypoint ?? "")}" does not match any valid ESM file entry`,
         });
       }
     }
@@ -3621,6 +3937,20 @@ export async function verifyArtifactManifests(
           }
           mediaType = entry.mediaType as string;
         }
+        if (pin.kind === "worker" && entry?.moduleType !== undefined) {
+          if (
+            typeof entry.moduleType !== "string" ||
+            !VALID_WORKER_MODULE_TYPES.has(entry.moduleType)
+          ) {
+            return {
+              ok: false,
+              violation: {
+                code: "artifact_file_invalid_module_type",
+                message: `${pin.url} file "${path}" has invalid moduleType "${String(entry.moduleType)}"`,
+              },
+            };
+          }
+        }
         const fileRes = await fetchDirectIdentityArtifact(
           fetchImpl,
           url,
@@ -3690,6 +4020,7 @@ export async function verifyArtifactManifests(
 
     if (
       inspection.checkWorkerAssetsGuard &&
+      !inspection.hasDeclaredAssetsBinding &&
       pin.kind === "worker" &&
       capturedWorkerEntrypointText !== null
     ) {
@@ -3704,9 +4035,15 @@ export async function verifyArtifactManifests(
       }
     }
 
+    const hostHandlesCleanHtml =
+      inspection.htmlHandling !== undefined &&
+      inspection.htmlHandling !== null &&
+      STATIC_HTML_HANDLING_AUTO_MODES.has(inspection.htmlHandling);
+
     if (
       inspection.checkStaticHtmlRoutes &&
       inspection.isStaticOnly &&
+      !hostHandlesCleanHtml &&
       pin.kind === "assets" &&
       capturedIndexHtmlText !== null
     ) {
@@ -3767,6 +4104,7 @@ export async function checkListingConformance(
     edgeProviderVersion: null,
     hasTakosumiManifest: false,
     isStaticOnly: false,
+    htmlHandling: null,
     notFoundHandling: null,
     declaredResources: [],
     declaredForms: [],
@@ -3849,6 +4187,13 @@ export async function checkListingConformance(
       return failEarly(resolvedRef, resolvedCommit);
     }
     violations.push(...audit.violations);
+    const effectiveEdgeVersion =
+      deps.expectedEdgeProviderVersion ??
+      (deps.allowedForms &&
+      deps.allowedForms.size > 0 &&
+      [...deps.allowedForms].every((form) => form.endsWith("/2.0.0"))
+        ? "2.0.0"
+        : audit.edgeProviderVersion);
     let artifactCheck: Awaited<ReturnType<typeof verifyArtifactManifests>>;
     try {
       artifactCheck = await verifyArtifactManifests(
@@ -3860,7 +4205,10 @@ export async function checkListingConformance(
           checkWorkerAssetsGuard: deps.checkWorkerAssetsGuard ?? false,
           checkStaticHtmlRoutes: deps.checkStaticHtmlRoutes ?? false,
           isStaticOnly: audit.isStaticOnly,
+          htmlHandling: audit.htmlHandling ?? null,
           notFoundHandling: audit.notFoundHandling,
+          hasDeclaredAssetsBinding: audit.hasDeclaredAssetsBinding ?? false,
+          edgeVersion: effectiveEdgeVersion,
         },
       );
     } catch (error) {
@@ -3880,6 +4228,7 @@ export async function checkListingConformance(
         edgeProviderVersion: audit.edgeProviderVersion,
         hasTakosumiManifest: audit.hasTakosumiManifest,
         isStaticOnly: audit.isStaticOnly,
+        htmlHandling: audit.htmlHandling ?? null,
         notFoundHandling: audit.notFoundHandling,
         declaredResources: audit.declaredResources,
         declaredForms: audit.declaredForms,
@@ -3901,6 +4250,7 @@ export async function checkListingConformance(
       edgeProviderVersion: audit.edgeProviderVersion,
       hasTakosumiManifest: audit.hasTakosumiManifest,
       isStaticOnly: audit.isStaticOnly,
+      htmlHandling: audit.htmlHandling ?? null,
       notFoundHandling: audit.notFoundHandling,
       declaredResources: audit.declaredResources,
       declaredForms: audit.declaredForms,

@@ -8,6 +8,7 @@
  *   bun run check:catalog-conformance -- --store-url https://store.takosumi.com
  *   bun run check:catalog-conformance -- --listing tako/yurucommu --json
  *   bun run check:catalog-conformance -- --concurrency 6 --edge-version 1.0.1
+ *   bun run check:catalog-conformance -- --concurrency 6 --edge-version 2.0.0
  */
 import { OFFICIAL_SOURCES } from "./load-official-listings.ts";
 import {
