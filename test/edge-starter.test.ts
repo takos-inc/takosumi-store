@@ -118,6 +118,14 @@ describe("Edge 1.0.0 Starter App", () => {
       "worker_manifest_sha256",
     ]);
     expect(mod!.interfaces[0]?.spec.inputs.url.outputName).toBe("launch_url");
+
+    const readme = await readFile(
+      resolve(root, "examples/edge-starter/README.md"),
+      "utf8",
+    );
+    expect(readme.toLowerCase()).not.toContain("free tier");
+    expect(readme.toLowerCase()).not.toContain("free credit");
+    expect(readme).not.toContain("$1.50");
   });
 
   test("worker handles portable ArrayBuffer edge.kv reads/writes, API, healthz, url.origin fallback, and HTML escaping", async () => {
