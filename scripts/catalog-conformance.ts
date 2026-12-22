@@ -38,6 +38,7 @@ import {
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import ts from "typescript";
 import type { ListingsPageV2 } from "../spec/v2/api.ts";
 
 export const ROTATABLE_EDGE_RESOURCE_TYPES = new Set([
@@ -104,6 +105,12 @@ export const SUPPORTED_EDGE_1_0_1_FORMS: ReadonlySet<string> = new Set([
   "DurableWorkflow/1.0.0",
   "ActorNamespace/1.0.0",
 ]);
+
+export const SUPPORTED_EDGE_FORMS_BY_VERSION: Readonly<
+  Record<string, ReadonlySet<string>>
+> = Object.freeze({
+  [DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION]: SUPPORTED_EDGE_1_0_1_FORMS,
+});
 
 const VOLATILE_CALL_PATTERN = /\b(timestamp|uuid|plantimestamp)\s*\(/gu;
 const CONTENT_HASH_CALL_PATTERN =
@@ -242,6 +249,7 @@ export interface ConformanceDependencies {
     resolvedRef: string,
     resolvedCommit: string,
   ) => Promise<{ readonly repoDir: string; readonly cleanup: () => void }>;
+  readonly auditModule?: typeof auditModuleDirectory;
   readonly fetchImpl?: typeof fetch;
   readonly listingConcurrency?: number;
   readonly artifactConcurrency?: number;
@@ -1631,26 +1639,342 @@ function parseTopLevelHcl(
   return { resources, outputs, variables, locals, modules };
 }
 
+const LOCKFILE_SEMVER_PATTERN =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+const LOCKFILE_ALLOWED_ATTRIBUTES = new Set([
+  "version",
+  "constraints",
+  "hashes",
+]);
+
+function isTakosEdgeProviderAddress(address: string): boolean {
+  const normalized = address.toLowerCase();
+  return (
+    normalized === "takos-inc/edge" || normalized.endsWith("/takos-inc/edge")
+  );
+}
+
 /**
- * Parses `provider "<address>" { version = "<semver>" }` blocks from an
- * OpenTofu/Terraform `.terraform.lock.hcl` file using the linear-time HCL
- * block scanner.
+ * Strictly parses OpenTofu/Terraform `.terraform.lock.hcl` files.
+ *
+ * Fail-closed rules:
+ * - Top-level may contain ONLY comments/whitespace and `provider "<address>" { ... }` blocks.
+ * - Rejects unknown block types, label count mismatches, unquoted labels,
+ *   malformed tokens/lines, unclosed block comments/strings/lists/blocks,
+ *   nested blocks inside `provider`, duplicate/unknown attributes, non-string
+ *   or non-SemVer `version`, duplicate provider addresses (case-insensitive),
+ *   and multiple `takos-inc/edge` entries across registries.
  */
 export function parseLockfileProviders(
   lockfileSource: string,
 ): ReadonlyMap<string, string> {
-  const providers = new Map<string, string>();
-  const clean = stripHclComments(lockfileSource);
-  for (const item of scanHclBlockItems(clean)) {
-    if (item.kind !== "block") continue;
-    if (item.type !== "provider" || item.labels.length !== 1) continue;
-    const providerAddress = item.labels[0]!;
-    const attrs = parseHclAssignments(item.body);
-    const version = parseHclStringLiteral(attrs.get("version"));
-    if (version) {
-      providers.set(providerAddress, version);
+  const src = lockfileSource;
+  const len = src.length;
+  let pos = 0;
+
+  const skipBlockComment = (): void => {
+    pos += 2; // skip /*
+    while (pos < len) {
+      if (src[pos] === "*" && src[pos + 1] === "/") {
+        pos += 2;
+        return;
+      }
+      pos += 1;
     }
+    throw new Error(
+      "unterminated /* ... */ block comment in .terraform.lock.hcl",
+    );
+  };
+
+  const skipWsAndComments = (): void => {
+    while (pos < len) {
+      const ch = src[pos]!;
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+        pos += 1;
+        continue;
+      }
+      if (ch === "#" || (ch === "/" && src[pos + 1] === "/")) {
+        while (pos < len && src[pos] !== "\n") pos += 1;
+        continue;
+      }
+      if (ch === "/" && src[pos + 1] === "*") {
+        skipBlockComment();
+        continue;
+      }
+      break;
+    }
+  };
+
+  const skipHorizontalWsAndComments = (): boolean => {
+    let sawNewline = false;
+    while (pos < len) {
+      const ch = src[pos]!;
+      if (ch === " " || ch === "\t" || ch === "\r") {
+        pos += 1;
+        continue;
+      }
+      if (ch === "#" || (ch === "/" && src[pos + 1] === "/")) {
+        while (pos < len && src[pos] !== "\n") pos += 1;
+        continue;
+      }
+      if (ch === "/" && src[pos + 1] === "*") {
+        const start = pos;
+        skipBlockComment();
+        if (src.slice(start, pos).includes("\n")) {
+          sawNewline = true;
+        }
+        continue;
+      }
+      break;
+    }
+    return sawNewline;
+  };
+
+  const readIdent = (): string | null => {
+    IDENT_STICKY.lastIndex = pos;
+    const match = IDENT_STICKY.exec(src);
+    if (!match) return null;
+    pos += match[0].length;
+    return match[0];
+  };
+
+  const readQuotedString = (context: string): string => {
+    if (src[pos] !== '"') {
+      throw new Error(`expected quoted string for ${context} at offset ${pos}`);
+    }
+    pos += 1;
+    let out = "";
+    while (pos < len) {
+      const ch = src[pos]!;
+      if (ch === "\n" || ch === "\r") {
+        throw new Error(`unterminated string literal in ${context}`);
+      }
+      if (ch === '"') {
+        pos += 1;
+        return out;
+      }
+      if (ch === "\\") {
+        const next = src[pos + 1];
+        if (next === undefined) {
+          throw new Error(`unterminated escape sequence in ${context}`);
+        }
+        if (next === '"') {
+          out += '"';
+          pos += 2;
+        } else if (next === "\\") {
+          out += "\\";
+          pos += 2;
+        } else if (next === "n") {
+          out += "\n";
+          pos += 2;
+        } else if (next === "r") {
+          out += "\r";
+          pos += 2;
+        } else if (next === "t") {
+          out += "\t";
+          pos += 2;
+        } else if (
+          next === "u" &&
+          /^[0-9a-fA-F]{4}$/u.test(src.slice(pos + 2, pos + 6))
+        ) {
+          out += String.fromCharCode(
+            Number.parseInt(src.slice(pos + 2, pos + 6), 16),
+          );
+          pos += 6;
+        } else {
+          throw new Error(
+            `unsupported escape sequence "\\${next}" in ${context}`,
+          );
+        }
+        continue;
+      }
+      if (
+        (ch === "$" && src[pos + 1] === "$" && src[pos + 2] === "{") ||
+        (ch === "%" && src[pos + 1] === "%" && src[pos + 2] === "{")
+      ) {
+        out += ch === "$" ? "${" : "%{";
+        pos += 3;
+        continue;
+      }
+      if ((ch === "$" || ch === "%") && src[pos + 1] === "{") {
+        throw new Error(
+          `dynamic template expression is not allowed in ${context}`,
+        );
+      }
+      out += ch;
+      pos += 1;
+    }
+    throw new Error(`unterminated string literal in ${context}`);
+  };
+
+  const readStringList = (context: string): string[] => {
+    if (src[pos] !== "[") {
+      throw new Error(`expected "[" for ${context} at offset ${pos}`);
+    }
+    pos += 1;
+    const values: string[] = [];
+    skipWsAndComments();
+    while (pos < len && src[pos] !== "]") {
+      values.push(readQuotedString(`${context} element`));
+      skipWsAndComments();
+      if (src[pos] === ",") {
+        pos += 1;
+        skipWsAndComments();
+        continue;
+      }
+      if (src[pos] !== "]") {
+        throw new Error(`expected "," or "]" in ${context} at offset ${pos}`);
+      }
+    }
+    if (src[pos] !== "]") {
+      throw new Error(`unterminated list in ${context}`);
+    }
+    pos += 1;
+    return values;
+  };
+
+  const providers = new Map<string, string>();
+  const seenNormalizedAddresses = new Set<string>();
+  let edgeProviderCount = 0;
+
+  while (true) {
+    skipWsAndComments();
+    if (pos >= len) break;
+
+    const blockType = readIdent();
+    if (blockType !== "provider") {
+      throw new Error(
+        `unexpected top-level ${blockType ? `token "${blockType}"` : `character "${src[pos]}"`} in .terraform.lock.hcl at offset ${pos}; only provider blocks are allowed`,
+      );
+    }
+
+    const beforeLabelPos = pos;
+    const sawNewlineBeforeLabel = skipHorizontalWsAndComments();
+    if (sawNewlineBeforeLabel || pos === beforeLabelPos || src[pos] !== '"') {
+      throw new Error(
+        `provider block must have exactly one double-quoted address label at offset ${pos}`,
+      );
+    }
+    const providerAddress = readQuotedString("provider address");
+    if (
+      providerAddress.length === 0 ||
+      ASCII_CONTROL_OR_WHITESPACE.test(providerAddress) ||
+      providerAddress.startsWith("/") ||
+      providerAddress.endsWith("/") ||
+      providerAddress.includes("..")
+    ) {
+      throw new Error(
+        `invalid provider address "${providerAddress}" in .terraform.lock.hcl`,
+      );
+    }
+
+    const sawNewlineBeforeBrace = skipHorizontalWsAndComments();
+    if (sawNewlineBeforeBrace || src[pos] !== "{") {
+      throw new Error(
+        `provider "${providerAddress}" must have exactly one label followed by "{" at offset ${pos}`,
+      );
+    }
+    pos += 1; // consume '{'
+
+    const normalizedAddress = providerAddress.toLowerCase();
+    if (seenNormalizedAddresses.has(normalizedAddress)) {
+      throw new Error(
+        `duplicate provider block "${providerAddress}" in .terraform.lock.hcl`,
+      );
+    }
+    seenNormalizedAddresses.add(normalizedAddress);
+    if (isTakosEdgeProviderAddress(providerAddress)) {
+      edgeProviderCount += 1;
+      if (edgeProviderCount > 1) {
+        throw new Error(
+          `multiple takos-inc/edge provider entries found in .terraform.lock.hcl ("${providerAddress}")`,
+        );
+      }
+    }
+
+    const seenAttrs = new Set<string>();
+    let version: string | null = null;
+
+    while (true) {
+      skipWsAndComments();
+      if (pos >= len) {
+        throw new Error(`unterminated provider "${providerAddress}" block`);
+      }
+      if (src[pos] === "}") {
+        pos += 1;
+        break;
+      }
+
+      const attrName = readIdent();
+      if (!attrName) {
+        throw new Error(
+          `unexpected token "${src[pos]}" inside provider "${providerAddress}" block at offset ${pos}`,
+        );
+      }
+      if (!LOCKFILE_ALLOWED_ATTRIBUTES.has(attrName)) {
+        throw new Error(
+          `unknown attribute or nested block "${attrName}" inside provider "${providerAddress}" block`,
+        );
+      }
+      if (seenAttrs.has(attrName)) {
+        throw new Error(
+          `duplicate attribute "${attrName}" inside provider "${providerAddress}" block`,
+        );
+      }
+      seenAttrs.add(attrName);
+
+      const sawNewlineBeforeEq = skipHorizontalWsAndComments();
+      if (sawNewlineBeforeEq || src[pos] !== "=" || src[pos + 1] === "=") {
+        throw new Error(
+          `expected "=" after attribute "${attrName}" in provider "${providerAddress}" block`,
+        );
+      }
+      pos += 1; // consume '='
+
+      const sawNewlineBeforeVal = skipHorizontalWsAndComments();
+      if (sawNewlineBeforeVal || pos >= len) {
+        throw new Error(
+          `missing value for attribute "${attrName}" in provider "${providerAddress}" block`,
+        );
+      }
+
+      if (attrName === "version") {
+        const parsedVersion = readQuotedString(
+          `provider "${providerAddress}" version`,
+        );
+        if (!LOCKFILE_SEMVER_PATTERN.test(parsedVersion)) {
+          throw new Error(
+            `provider "${providerAddress}" version "${parsedVersion}" is not a valid SemVer string`,
+          );
+        }
+        version = parsedVersion;
+      } else if (attrName === "constraints") {
+        readQuotedString(`provider "${providerAddress}" constraints`);
+      } else {
+        readStringList(`provider "${providerAddress}" hashes`);
+      }
+
+      const sawNewlineAfterVal = skipHorizontalWsAndComments();
+      if (
+        !sawNewlineAfterVal &&
+        pos < len &&
+        src[pos] !== "\n" &&
+        src[pos] !== "}"
+      ) {
+        throw new Error(
+          `unexpected trailing token "${src[pos]}" after attribute "${attrName}" in provider "${providerAddress}" block`,
+        );
+      }
+    }
+
+    if (version === null) {
+      throw new Error(
+        `provider "${providerAddress}" block is missing required "version" attribute`,
+      );
+    }
+    providers.set(providerAddress, version);
   }
+
   return providers;
 }
 
@@ -1659,99 +1983,489 @@ export function extractEdgeProviderVersion(
 ): string | null {
   const providers = parseLockfileProviders(lockfileSource);
   for (const [address, version] of providers) {
-    const normalized = address.toLowerCase();
-    if (
-      normalized === "takos-inc/edge" ||
-      normalized.endsWith("/takos-inc/edge")
-    ) {
+    if (isTakosEdgeProviderAddress(address)) {
       return version;
     }
   }
   return null;
 }
 
-/**
- * Detects unguarded `*.ASSETS.fetch(...)` calls inside a compiled Worker JS
- * bundle (the Homer 500 failure mode on hosts that do not inject an `ASSETS`
- * binding). Recognizes optional chaining (`?.fetch`), inline ternary / `&&` /
- * `typeof` / `in` checks, enclosing `if (...ASSETS...) { ... }` blocks, and
- * same-block early-return guards (`if (!env.ASSETS) return ...`).
- */
-export function detectUnguardedAssetsFetch(jsSource: string): string[] {
-  const unguarded: string[] = [];
-  const callRe = /(?:^|[^\w$])([A-Za-z_$][\w$.]*\bASSETS)(\?)?\.fetch\s*\(/gu;
-  for (const match of jsSource.matchAll(callRe)) {
-    if (match[2] === "?") continue;
-    const matchIndex = match.index ?? 0;
-    const immediateStart = Math.max(0, matchIndex - 120);
-    const immediatePrefix = jsSource.slice(
-      immediateStart,
-      matchIndex + match[0].length,
-    );
-    if (
-      /\bASSETS\s*\?(?![.=])/u.test(immediatePrefix) ||
-      /\bASSETS\s*&&/u.test(immediatePrefix) ||
-      /typeof\s+[\w$.]*ASSETS\b/u.test(immediatePrefix) ||
-      /["']ASSETS["']\s+in\b/u.test(immediatePrefix) ||
-      /\bif\s*\([^()]*\bASSETS\b[^()]*\)\s*(?:return\s+)?(?:await\s+)?[\w$.]*ASSETS\.fetch\s*\(/u.test(
-        immediatePrefix,
-      )
-    ) {
-      continue;
+function unwrapJsExpression(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isNonNullExpression(current) ||
+    ts.isSatisfiesExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function getStaticJsString(node: ts.Expression): string | null {
+  const unwrapped = unwrapJsExpression(node);
+  if (
+    ts.isStringLiteral(unwrapped) ||
+    ts.isNoSubstitutionTemplateLiteral(unwrapped)
+  ) {
+    return unwrapped.text;
+  }
+  return null;
+}
+
+function isUndefinedJsExpression(node: ts.Expression): boolean {
+  const unwrapped = unwrapJsExpression(node);
+  return (
+    (ts.isIdentifier(unwrapped) && unwrapped.text === "undefined") ||
+    ts.isVoidExpression(unwrapped)
+  );
+}
+
+function isNullJsExpression(node: ts.Expression): boolean {
+  const unwrapped = unwrapJsExpression(node);
+  return unwrapped.kind === ts.SyntaxKind.NullKeyword;
+}
+
+function isAssetsBindingRef(node: ts.Expression): boolean {
+  const unwrapped = unwrapJsExpression(node);
+  if (ts.isIdentifier(unwrapped)) {
+    return unwrapped.text === "ASSETS";
+  }
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    return unwrapped.name.text === "ASSETS";
+  }
+  if (ts.isElementAccessExpression(unwrapped)) {
+    return getStaticJsString(unwrapped.argumentExpression) === "ASSETS";
+  }
+  return false;
+}
+
+function isOptionalAssetsFetchAccess(node: ts.Expression): boolean {
+  const unwrapped = unwrapJsExpression(node);
+  if (
+    ts.isPropertyAccessExpression(unwrapped) &&
+    unwrapped.questionDotToken !== undefined &&
+    unwrapped.name.text === "fetch"
+  ) {
+    return isAssetsBindingRef(unwrapped.expression);
+  }
+  if (
+    ts.isElementAccessExpression(unwrapped) &&
+    unwrapped.questionDotToken !== undefined &&
+    getStaticJsString(unwrapped.argumentExpression) === "fetch"
+  ) {
+    return isAssetsBindingRef(unwrapped.expression);
+  }
+  return false;
+}
+
+type GuardPolarity = "positive" | "negative" | null;
+
+function invertPolarity(polarity: GuardPolarity): GuardPolarity {
+  if (polarity === "positive") return "negative";
+  if (polarity === "negative") return "positive";
+  return null;
+}
+
+function classifyAssetsCondition(node: ts.Expression): GuardPolarity {
+  const expr = unwrapJsExpression(node);
+
+  if (isAssetsBindingRef(expr) || isOptionalAssetsFetchAccess(expr)) {
+    return "positive";
+  }
+
+  // Boolean(env.ASSETS)
+  if (
+    ts.isCallExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    expr.expression.text === "Boolean" &&
+    expr.arguments.length === 1
+  ) {
+    const arg = expr.arguments[0]!;
+    if (!ts.isSpreadElement(arg)) {
+      return classifyAssetsCondition(arg);
+    }
+  }
+
+  // !cond
+  if (
+    ts.isPrefixUnaryExpression(expr) &&
+    expr.operator === ts.SyntaxKind.ExclamationToken
+  ) {
+    return invertPolarity(classifyAssetsCondition(expr.operand));
+  }
+
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+
+    // A && B: positive if either guarantees ASSETS; negative only if both assert missing.
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      const left = classifyAssetsCondition(expr.left);
+      const right = classifyAssetsCondition(expr.right);
+      if (left === "positive" || right === "positive") return "positive";
+      if (left === "negative" && right === "negative") return "negative";
+      return null;
     }
 
-    const scanStart = Math.max(0, matchIndex - 2048);
-    let depth = 0;
-    let guarded = false;
-    let enclosingBlockStart = scanStart;
-    for (let pos = matchIndex - 1; pos >= scanStart; pos -= 1) {
-      const ch = jsSource[pos]!;
-      if (ch === "}") {
-        depth += 1;
-      } else if (ch === "{") {
-        if (depth === 0) {
-          if (enclosingBlockStart === scanStart) {
-            enclosingBlockStart = pos + 1;
+    // A || B: negative if either asserts missing (so false implies both false); positive only if both guarantee ASSETS.
+    if (op === ts.SyntaxKind.BarBarToken) {
+      const left = classifyAssetsCondition(expr.left);
+      const right = classifyAssetsCondition(expr.right);
+      if (left === "negative" || right === "negative") return "negative";
+      if (left === "positive" && right === "positive") return "positive";
+      return null;
+    }
+
+    // "ASSETS" in env
+    if (
+      op === ts.SyntaxKind.InKeyword &&
+      getStaticJsString(expr.left) === "ASSETS"
+    ) {
+      return "positive";
+    }
+
+    const isEq =
+      op === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+      op === ts.SyntaxKind.EqualsEqualsToken;
+    const isNeq =
+      op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      op === ts.SyntaxKind.ExclamationEqualsToken;
+    if (isEq || isNeq) {
+      const isLoose =
+        op === ts.SyntaxKind.EqualsEqualsToken ||
+        op === ts.SyntaxKind.ExclamationEqualsToken;
+      const checkPair = (a: ts.Expression, b: ts.Expression): GuardPolarity => {
+        const ua = unwrapJsExpression(a);
+        const ub = unwrapJsExpression(b);
+
+        // typeof env.ASSETS === "object" / !== "undefined" / typeof env.ASSETS?.fetch === "function"
+        if (ts.isTypeOfExpression(ua)) {
+          const target = unwrapJsExpression(ua.expression);
+          if (
+            isAssetsBindingRef(target) ||
+            isOptionalAssetsFetchAccess(target)
+          ) {
+            const typeStr = getStaticJsString(ub);
+            if (typeStr === "undefined") {
+              return isEq ? "negative" : "positive";
+            }
+            if (typeStr === "object" || typeStr === "function") {
+              return isEq ? "positive" : "negative";
+            }
           }
-          const headerSlice = jsSource.slice(Math.max(0, pos - 160), pos);
-          if (/\bif\s*\([^()]*\bASSETS\b[^()]*\)\s*$/u.test(headerSlice)) {
-            guarded = true;
-            break;
+        }
+
+        // env.ASSETS === undefined / == undefined / == null / === void 0 (and negated equivalents).
+        // Strict `=== null` / `!== null` is intentionally NOT treated as guarding `undefined`.
+        if (isAssetsBindingRef(ua) || isOptionalAssetsFetchAccess(ua)) {
+          if (
+            isUndefinedJsExpression(ub) ||
+            (isLoose && isNullJsExpression(ub))
+          ) {
+            return isEq ? "negative" : "positive";
           }
-        } else {
-          depth -= 1;
+        }
+        return null;
+      };
+
+      return (
+        checkPair(expr.left, expr.right) ?? checkPair(expr.right, expr.left)
+      );
+    }
+  }
+
+  return null;
+}
+
+function statementAlwaysExits(stmt: ts.Statement): boolean {
+  if (
+    ts.isReturnStatement(stmt) ||
+    ts.isThrowStatement(stmt) ||
+    ts.isBreakStatement(stmt) ||
+    ts.isContinueStatement(stmt)
+  ) {
+    return true;
+  }
+  if (ts.isBlock(stmt)) {
+    return stmt.statements.some((inner) => statementAlwaysExits(inner));
+  }
+  if (ts.isIfStatement(stmt)) {
+    return (
+      stmt.elseStatement !== undefined &&
+      statementAlwaysExits(stmt.thenStatement) &&
+      statementAlwaysExits(stmt.elseStatement)
+    );
+  }
+  if (ts.isTryStatement(stmt)) {
+    const tryExits =
+      statementAlwaysExits(stmt.tryBlock) &&
+      (!stmt.catchClause || statementAlwaysExits(stmt.catchClause.block));
+    const finallyExits =
+      stmt.finallyBlock !== undefined &&
+      statementAlwaysExits(stmt.finallyBlock);
+    return tryExits || finallyExits;
+  }
+  return false;
+}
+
+function isAssetsFetchCallGuarded(callExpr: ts.CallExpression): boolean {
+  let child: ts.Node = callExpr;
+  let parent: ts.Node | undefined = callExpr.parent;
+
+  while (parent) {
+    if (ts.isFunctionLike(parent)) {
+      break;
+    }
+
+    if (ts.isBinaryExpression(parent)) {
+      const op = parent.operatorToken.kind;
+      if (
+        op === ts.SyntaxKind.AmpersandAmpersandToken &&
+        child === parent.right &&
+        classifyAssetsCondition(parent.left) === "positive"
+      ) {
+        return true;
+      }
+      if (
+        op === ts.SyntaxKind.BarBarToken &&
+        child === parent.right &&
+        classifyAssetsCondition(parent.left) === "negative"
+      ) {
+        return true;
+      }
+    }
+
+    if (ts.isConditionalExpression(parent)) {
+      const condPolarity = classifyAssetsCondition(parent.condition);
+      if (child === parent.whenTrue && condPolarity === "positive") {
+        return true;
+      }
+      if (child === parent.whenFalse && condPolarity === "negative") {
+        return true;
+      }
+    }
+
+    if (ts.isIfStatement(parent)) {
+      const condPolarity = classifyAssetsCondition(parent.expression);
+      if (child === parent.thenStatement && condPolarity === "positive") {
+        return true;
+      }
+      if (child === parent.elseStatement && condPolarity === "negative") {
+        return true;
+      }
+    }
+
+    if (
+      ts.isBlock(parent) ||
+      ts.isCaseClause(parent) ||
+      ts.isDefaultClause(parent) ||
+      ts.isSourceFile(parent)
+    ) {
+      const statements = parent.statements;
+      const idx = statements.indexOf(child as ts.Statement);
+      if (idx > 0) {
+        for (let k = 0; k < idx; k += 1) {
+          const prior = statements[k]!;
+          if (!ts.isIfStatement(prior)) continue;
+          const condPolarity = classifyAssetsCondition(prior.expression);
+          if (
+            condPolarity === "negative" &&
+            statementAlwaysExits(prior.thenStatement)
+          ) {
+            return true;
+          }
+          if (
+            condPolarity === "positive" &&
+            prior.elseStatement !== undefined &&
+            statementAlwaysExits(prior.elseStatement)
+          ) {
+            return true;
+          }
         }
       }
     }
-    if (!guarded) {
-      const sameBlockPrefix = jsSource.slice(enclosingBlockStart, matchIndex);
+
+    child = parent;
+    parent = parent.parent;
+  }
+
+  return false;
+}
+
+/**
+ * Detects unguarded `ASSETS.fetch(...)` calls inside a compiled Worker JS
+ * bundle using TypeScript's JS AST parser (the Homer 500 failure mode on hosts
+ * that do not inject an `ASSETS` binding).
+ *
+ * Covers `*.ASSETS.fetch(...)`, destructured bare `ASSETS.fetch(...)`, and
+ * bracket access `env["ASSETS"].fetch(...)` / `env.ASSETS["fetch"](...)`,
+ * while ignoring strings, template literals, and comments, and rejecting
+ * negated-branch, inverted-ternary, unrelated-prior-ternary, and nested-if
+ * early-exit bypasses.
+ */
+export function detectUnguardedAssetsFetch(jsSource: string): string[] {
+  const sourceFile = ts.createSourceFile(
+    "worker.mjs",
+    jsSource,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
+  const unguarded: string[] = [];
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapJsExpression(node.expression);
+      let isTargetCall = false;
+      let optionalChainedFetch = false;
+
       if (
-        /\bif\s*\(\s*!\s*[\w$.]*ASSETS\b[^()]*\)\s*(?:\{[^}]*\b(?:return|throw)\b[^}]*\}|(?:return|throw)\b)/u.test(
-          sameBlockPrefix,
-        )
+        ts.isPropertyAccessExpression(callee) &&
+        callee.name.text === "fetch" &&
+        isAssetsBindingRef(callee.expression)
       ) {
-        guarded = true;
+        isTargetCall = true;
+        optionalChainedFetch = callee.questionDotToken !== undefined;
+      } else if (
+        ts.isElementAccessExpression(callee) &&
+        getStaticJsString(callee.argumentExpression) === "fetch" &&
+        isAssetsBindingRef(callee.expression)
+      ) {
+        isTargetCall = true;
+        optionalChainedFetch = callee.questionDotToken !== undefined;
+      }
+
+      if (
+        isTargetCall &&
+        !optionalChainedFetch &&
+        !isAssetsFetchCallGuarded(node)
+      ) {
+        const start = node.getStart(sourceFile);
+        const end = node.getEnd();
+        const snippet = jsSource
+          .slice(Math.max(0, start - 30), Math.min(jsSource.length, end + 30))
+          .replace(/\s+/gu, " ")
+          .trim();
+        unguarded.push(snippet);
       }
     }
-    if (guarded) continue;
-    const snippet = jsSource
-      .slice(
-        Math.max(0, matchIndex - 40),
-        Math.min(jsSource.length, matchIndex + 60),
-      )
-      .replace(/\s+/gu, " ")
-      .trim();
-    unguarded.push(snippet);
-  }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
   return unguarded;
+}
+
+const HTML_LINK_ATTR_PATTERN =
+  /(?<![A-Za-z0-9_-])(?:href|action|to)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/giu;
+
+function scanHtmlStartTags(
+  html: string,
+): { readonly tagName: string; readonly attrsText: string }[] {
+  const tags: { readonly tagName: string; readonly attrsText: string }[] = [];
+  const len = html.length;
+  let i = 0;
+
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) break;
+
+    // Skip HTML comments <!-- ... -->
+    if (html.startsWith("<!--", lt)) {
+      const endComment = html.indexOf("-->", lt + 4);
+      if (endComment === -1) break;
+      i = endComment + 3;
+      continue;
+    }
+
+    // Only inspect start tags beginning with `<[A-Za-z]`
+    const first = html[lt + 1];
+    if (!first || !/[A-Za-z]/u.test(first)) {
+      i = lt + 1;
+      continue;
+    }
+
+    let nameEnd = lt + 2;
+    while (nameEnd < len && /[A-Za-z0-9:-]/u.test(html[nameEnd]!)) {
+      nameEnd += 1;
+    }
+    const tagName = html.slice(lt + 1, nameEnd).toLowerCase();
+
+    // Advance to the closing `>` respecting quoted attribute values
+    let pos = nameEnd;
+    let quote: string | null = null;
+    while (pos < len) {
+      const ch = html[pos]!;
+      if (quote !== null) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        break;
+      }
+      pos += 1;
+    }
+    if (pos >= len) break;
+
+    const attrsText = html.slice(nameEnd, pos);
+    i = pos + 1;
+
+    // Skip raw text bodies of <script> and <style>
+    if (tagName === "script" || tagName === "style") {
+      const closeRe = new RegExp(`<\\/${tagName}\\s*>`, "giu");
+      closeRe.lastIndex = i;
+      const closeMatch = closeRe.exec(html);
+      if (!closeMatch) break;
+      i = closeMatch.index + closeMatch[0].length;
+      continue;
+    }
+
+    tags.push({ tagName, attrsText });
+  }
+
+  return tags;
+}
+
+function normalizeRootRelativeHtmlLink(
+  rawHref: string,
+): { readonly normalized: string; readonly hadTrailingSlash: boolean } | null {
+  const trimmed = rawHref.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.startsWith("#") ||
+    trimmed.startsWith("?") ||
+    trimmed.startsWith("//") ||
+    /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(trimmed)
+  ) {
+    return null;
+  }
+  const withoutQueryOrHash = trimmed.split(/[?#]/u, 1)[0] ?? "";
+  if (withoutQueryOrHash.length === 0) return null;
+
+  let path = withoutQueryOrHash;
+  if (path.startsWith("/")) {
+    path = path.replace(/^\/+/u, "");
+  } else {
+    while (path.startsWith("./")) {
+      path = path.slice(2);
+    }
+  }
+  if (path.startsWith("../") || path === "..") return null;
+
+  const hadTrailingSlash = path.endsWith("/");
+  path = path.replace(/\/+$/u, "");
+  if (path.length === 0) return null;
+
+  return { normalized: path, hadTrailingSlash };
 }
 
 /**
  * Inspects a static-only `assets-manifest.json` file list together with
- * `index.html` to find extensionless HTML routes (like `/editor` for
- * `editor.html`) that are linked directly in `index.html` without `.html`
- * while missing clean-URL entries in `assets-manifest.json` (the JSON Crack
- * SPA-fallback bug).
+ * `index.html` to find extensionless HTML routes (like `/editor`, `/editor/`,
+ * `./editor`, or `editor` for `editor.html`) that are linked directly in
+ * `index.html` without `.html` while missing clean-URL entries in
+ * `assets-manifest.json` (the JSON Crack route-resolution bug).
  */
 export function detectMissingExtensionlessHtmlRoutes(
   assetPaths: readonly string[],
@@ -1761,6 +2475,23 @@ export function detectMissingExtensionlessHtmlRoutes(
   readonly brokenCleanRoutes: readonly string[];
 } {
   const pathSet = new Set(assetPaths);
+  const linkedExact = new Set<string>();
+  const linkedWithTrailingSlash = new Set<string>();
+
+  for (const { tagName, attrsText } of scanHtmlStartTags(indexHtml)) {
+    if (tagName === "base") continue;
+    for (const attrMatch of attrsText.matchAll(HTML_LINK_ATTR_PATTERN)) {
+      const rawValue = attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? "";
+      const norm = normalizeRootRelativeHtmlLink(rawValue);
+      if (!norm) continue;
+      if (norm.hadTrailingSlash) {
+        linkedWithTrailingSlash.add(norm.normalized);
+      } else {
+        linkedExact.add(norm.normalized);
+      }
+    }
+  }
+
   const candidates: string[] = [];
   const brokenCleanRoutes: string[] = [];
   for (const relPath of [...assetPaths].sort()) {
@@ -1772,13 +2503,11 @@ export function detectMissingExtensionlessHtmlRoutes(
     const clean = relPath.slice(0, -".html".length);
     if (pathSet.has(clean)) continue;
     candidates.push(clean);
-    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-    const linkedClean = new RegExp(
-      `(?:href|action|to)\\s*=\\s*["']/${escaped}(?:[?#][^"']*)?["']`,
-      "u",
-    ).test(indexHtml);
-    const linkedWithHtml = indexHtml.includes(`${clean}.html`);
-    if (linkedClean && !linkedWithHtml) {
+
+    const hasBrokenDirectLink = linkedExact.has(clean);
+    const hasBrokenSlashLink =
+      linkedWithTrailingSlash.has(clean) && !pathSet.has(`${clean}/index.html`);
+    if (hasBrokenDirectLink || hasBrokenSlashLink) {
       brokenCleanRoutes.push(clean);
     }
   }
@@ -2099,8 +2828,17 @@ export function auditModuleDirectory(
         message: `module "${modulePath}" is missing a non-empty .terraform.lock.hcl`,
       });
     } else {
-      edgeProviderVersion = extractEdgeProviderVersion(lockSource);
-      if (options.expectedEdgeProviderVersion) {
+      let lockfileValid = true;
+      try {
+        edgeProviderVersion = extractEdgeProviderVersion(lockSource);
+      } catch (error) {
+        lockfileValid = false;
+        violations.push({
+          code: "invalid_terraform_lockfile",
+          message: `module "${modulePath}" has invalid .terraform.lock.hcl: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+      if (lockfileValid && options.expectedEdgeProviderVersion) {
         if (!edgeProviderVersion) {
           violations.push({
             code: "missing_edge_provider_pin",
@@ -2248,6 +2986,7 @@ export function auditModuleDirectory(
     scopePrefix: string,
     scopeSegments: readonly string[],
     depth: number,
+    ancestors: ReadonlySet<string>,
   ) => {
     for (const res of scopeParsed.resources) {
       if (res.type.startsWith("edge_")) {
@@ -2311,17 +3050,24 @@ export function auditModuleDirectory(
       }
     }
 
-    if (depth >= MAX_CHILD_MODULE_DEPTH) return;
-    for (const modCall of scopeParsed.modules) {
-      if (
-        !modCall.source ||
-        (!modCall.source.startsWith("./") && !modCall.source.startsWith("../"))
-      ) {
-        continue;
+    const localModules = scopeParsed.modules.filter(
+      (modCall) =>
+        modCall.source !== null &&
+        (modCall.source.startsWith("./") || modCall.source.startsWith("../")),
+    );
+    if (depth >= MAX_CHILD_MODULE_DEPTH) {
+      for (const modCall of localModules) {
+        violations.push({
+          code: "child_module_depth_exceeded",
+          message: `child module "${modCall.name}" (${modCall.source}) in ${scopeLabel}/${modCall.file} exceeds maximum nesting depth ${MAX_CHILD_MODULE_DEPTH}`,
+        });
       }
+      return;
+    }
+    for (const modCall of localModules) {
       const childSegments = resolveRelativeModuleSegments(
         scopeSegments,
-        modCall.source,
+        modCall.source!,
       );
       if (!childSegments) {
         violations.push({
@@ -2343,6 +3089,13 @@ export function auditModuleDirectory(
               ? "symlink_not_allowed"
               : "module_dir_missing",
           message: `child module "${modCall.name}" (${modCall.source}): ${childCheck.message}`,
+        });
+        continue;
+      }
+      if (ancestors.has(childCheck.realPath)) {
+        violations.push({
+          code: "child_module_cycle",
+          message: `cyclic child module reference "${modCall.name}" (${modCall.source}) in ${scopeLabel}/${modCall.file}`,
         });
         continue;
       }
@@ -2387,17 +3140,27 @@ export function auditModuleDirectory(
         });
         continue;
       }
+      const nextAncestors = new Set(ancestors);
+      nextAncestors.add(childCheck.realPath);
       inspectParsedScope(
         childParsed,
         childLabel,
         `${scopePrefix}module.${modCall.name}.`,
         childSegments,
         depth + 1,
+        nextAncestors,
       );
     }
   };
 
-  inspectParsedScope(parsed, modulePath, "", parsedPath.segments, 0);
+  inspectParsedScope(
+    parsed,
+    modulePath,
+    "",
+    parsedPath.segments,
+    0,
+    new Set([moduleDir]),
+  );
 
   for (const unknownRes of [...unknownEdgeResources].sort()) {
     violations.push({
@@ -2626,23 +3389,39 @@ async function fetchDirectIdentityArtifact(
   return { ok: false, message: `failed to fetch ${url}` };
 }
 
-async function mapBounded<T, R>(
+export async function mapBounded<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
+  if (items.length === 0) return [];
   const results = new Array<R>(items.length);
   let cursor = 0;
+  let aborted = false;
+  let hasError = false;
+  let firstError: unknown;
   const workerCount = Math.max(1, Math.min(limit, items.length));
-  await Promise.all(
+  await Promise.allSettled(
     Array.from({ length: workerCount }, async () => {
-      while (cursor < items.length) {
+      while (!aborted && cursor < items.length) {
         const index = cursor;
         cursor += 1;
-        results[index] = await fn(items[index]!, index);
+        try {
+          results[index] = await fn(items[index]!, index);
+        } catch (error) {
+          if (!hasError) {
+            hasError = true;
+            firstError = error;
+          }
+          aborted = true;
+          return;
+        }
       }
     }),
   );
+  if (hasError) {
+    throw firstError;
+  }
   return results;
 }
 
@@ -2882,7 +3661,6 @@ export async function verifyArtifactManifests(
         if (
           inspection.checkStaticHtmlRoutes &&
           inspection.isStaticOnly &&
-          inspection.notFoundHandling === "single_page_application" &&
           pin.kind === "assets" &&
           path === "index.html"
         ) {
@@ -2929,7 +3707,6 @@ export async function verifyArtifactManifests(
     if (
       inspection.checkStaticHtmlRoutes &&
       inspection.isStaticOnly &&
-      inspection.notFoundHandling === "single_page_application" &&
       pin.kind === "assets" &&
       capturedIndexHtmlText !== null
     ) {
@@ -2968,6 +3745,7 @@ export async function checkListingConformance(
 ): Promise<ListingConformanceReport> {
   const resolveGitRefs = deps.resolveGitRefs ?? defaultResolveGitRefs;
   const checkoutSource = deps.checkoutSource ?? defaultCheckoutSource;
+  const auditModule = deps.auditModule ?? auditModuleDirectory;
   const fetchImpl = deps.fetchImpl ?? fetch;
   const violations: ConformanceViolation[] = [];
 
@@ -3053,27 +3831,63 @@ export async function checkListingConformance(
   }
 
   try {
-    const audit = auditModuleDirectory(checkout.repoDir, modulePath, {
-      ...(deps.expectedEdgeProviderVersion !== undefined
-        ? { expectedEdgeProviderVersion: deps.expectedEdgeProviderVersion }
-        : {}),
-      ...(deps.allowedForms !== undefined
-        ? { allowedForms: deps.allowedForms }
-        : {}),
-    });
+    let audit: ModuleAuditResult;
+    try {
+      audit = auditModule(checkout.repoDir, modulePath, {
+        ...(deps.expectedEdgeProviderVersion !== undefined
+          ? { expectedEdgeProviderVersion: deps.expectedEdgeProviderVersion }
+          : {}),
+        ...(deps.allowedForms !== undefined
+          ? { allowedForms: deps.allowedForms }
+          : {}),
+      });
+    } catch (error) {
+      violations.push({
+        code: "module_audit_error",
+        message: `unexpected error auditing module "${modulePath}": ${error instanceof Error ? error.message : String(error)}`,
+      });
+      return failEarly(resolvedRef, resolvedCommit);
+    }
     violations.push(...audit.violations);
-    const artifactCheck = await verifyArtifactManifests(
-      audit.artifactPins,
-      fetchImpl,
-      deps.artifactConcurrency ?? DEFAULT_ARTIFACT_CONCURRENCY,
-      deps.artifactLimits,
-      {
-        checkWorkerAssetsGuard: deps.checkWorkerAssetsGuard ?? false,
-        checkStaticHtmlRoutes: deps.checkStaticHtmlRoutes ?? false,
+    let artifactCheck: Awaited<ReturnType<typeof verifyArtifactManifests>>;
+    try {
+      artifactCheck = await verifyArtifactManifests(
+        audit.artifactPins,
+        fetchImpl,
+        deps.artifactConcurrency ?? DEFAULT_ARTIFACT_CONCURRENCY,
+        deps.artifactLimits,
+        {
+          checkWorkerAssetsGuard: deps.checkWorkerAssetsGuard ?? false,
+          checkStaticHtmlRoutes: deps.checkStaticHtmlRoutes ?? false,
+          isStaticOnly: audit.isStaticOnly,
+          notFoundHandling: audit.notFoundHandling,
+        },
+      );
+    } catch (error) {
+      violations.push({
+        code: "artifact_verification_error",
+        message: `unexpected error verifying artifacts for "${modulePath}": ${error instanceof Error ? error.message : String(error)}`,
+      });
+      return {
+        id: target.id,
+        git: target.git,
+        modulePath,
+        resolvedRef,
+        resolvedCommit,
+        ok: false,
+        tfFileCount: audit.tfFileCount,
+        hasLockfile: audit.hasLockfile,
+        edgeProviderVersion: audit.edgeProviderVersion,
+        hasTakosumiManifest: audit.hasTakosumiManifest,
         isStaticOnly: audit.isStaticOnly,
         notFoundHandling: audit.notFoundHandling,
-      },
-    );
+        declaredResources: audit.declaredResources,
+        declaredForms: audit.declaredForms,
+        rotatableResources: audit.rotatableResources,
+        manifests: [],
+        violations,
+      };
+    }
     violations.push(...artifactCheck.violations);
     return {
       id: target.id,

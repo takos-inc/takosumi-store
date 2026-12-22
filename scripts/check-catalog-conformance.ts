@@ -15,7 +15,8 @@ import {
   DEFAULT_LISTING_CONCURRENCY,
   DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION,
   fetchVisibleListingsFromStore,
-  SUPPORTED_EDGE_1_0_1_FORMS,
+  SUPPORTED_EDGE_FORMS_BY_VERSION,
+  validatePublicHttpsStoreUrl,
   type CatalogListingTarget,
 } from "./catalog-conformance.ts";
 
@@ -40,8 +41,36 @@ export function parseArgs(argv: readonly string[]): CheckCatalogCliOptions {
   let concurrency = DEFAULT_LISTING_CONCURRENCY;
   let edgeVersion = DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION;
 
+  const requireFlagValue = (flag: string, raw: string | undefined): string => {
+    if (raw === undefined) {
+      throw new Error(`${flag} requires a value`);
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("-")) {
+      throw new Error(`${flag} requires a value`);
+    }
+    if (trimmed !== raw) {
+      throw new Error(
+        `${flag} value must not have leading or trailing whitespace`,
+      );
+    }
+    return raw;
+  };
+
+  const parseStoreUrl = (raw: string | undefined): string => {
+    const value = requireFlagValue("--store-url", raw);
+    const urlError = validatePublicHttpsStoreUrl(value);
+    if (urlError) {
+      throw new Error(`--store-url is invalid: ${urlError}`);
+    }
+    return value;
+  };
+
+  const parseListing = (raw: string | undefined): string =>
+    requireFlagValue("--listing", raw);
+
   const parseConcurrency = (raw: string | undefined): number => {
-    if (!raw || !/^\d+$/u.test(raw)) {
+    if (!raw || !/^[1-9]\d*$/u.test(raw)) {
       throw new Error(
         `--concurrency requires an integer between 1 and ${MAX_LISTING_CONCURRENCY}`,
       );
@@ -65,6 +94,12 @@ export function parseArgs(argv: readonly string[]): CheckCatalogCliOptions {
         `--edge-version requires a SemVer string like "${DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION}"`,
       );
     }
+    if (!Object.hasOwn(SUPPORTED_EDGE_FORMS_BY_VERSION, raw)) {
+      const supported = Object.keys(SUPPORTED_EDGE_FORMS_BY_VERSION).join(", ");
+      throw new Error(
+        `--edge-version "${raw}" is not in the supported Form allowlist (supported: ${supported})`,
+      );
+    }
     return raw;
   };
 
@@ -75,25 +110,13 @@ export function parseArgs(argv: readonly string[]): CheckCatalogCliOptions {
     } else if (arg === "--include-in-development") {
       includeInDevelopment = true;
     } else if (arg === "--store-url") {
-      const value = argv[++i];
-      if (!value || value.startsWith("-")) {
-        throw new Error("--store-url requires a value");
-      }
-      storeUrl = value;
+      storeUrl = parseStoreUrl(argv[++i]);
     } else if (arg.startsWith("--store-url=")) {
-      const value = arg.slice("--store-url=".length);
-      if (!value) throw new Error("--store-url requires a value");
-      storeUrl = value;
+      storeUrl = parseStoreUrl(arg.slice("--store-url=".length));
     } else if (arg === "--listing") {
-      const value = argv[++i];
-      if (!value || value.startsWith("-")) {
-        throw new Error("--listing requires a value");
-      }
-      listingFilter = value;
+      listingFilter = parseListing(argv[++i]);
     } else if (arg.startsWith("--listing=")) {
-      const value = arg.slice("--listing=".length);
-      if (!value) throw new Error("--listing requires a value");
-      listingFilter = value;
+      listingFilter = parseListing(arg.slice("--listing=".length));
     } else if (arg === "--concurrency") {
       concurrency = parseConcurrency(argv[++i]);
     } else if (arg.startsWith("--concurrency=")) {
@@ -146,13 +169,17 @@ if (import.meta.main) {
     );
   }
 
+  const allowedForms = SUPPORTED_EDGE_FORMS_BY_VERSION[edgeVersion];
+  if (!allowedForms) {
+    throw new Error(
+      `--edge-version "${edgeVersion}" is not in the supported Form allowlist`,
+    );
+  }
+
   const summary = await checkCatalogConformance(targets, {
     listingConcurrency: concurrency,
     expectedEdgeProviderVersion: edgeVersion,
-    allowedForms:
-      edgeVersion === DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION
-        ? SUPPORTED_EDGE_1_0_1_FORMS
-        : undefined,
+    allowedForms,
     checkWorkerAssetsGuard: true,
     checkStaticHtmlRoutes: true,
     includeInDevelopment,

@@ -15,6 +15,7 @@ import {
   extractHclExecutableCode,
   extractLifecycleBlocks,
   fetchVisibleListingsFromStore,
+  mapBounded,
   parseHclAssignments,
   parseLockfileProviders,
   parseLsRemoteOutput,
@@ -1705,34 +1706,538 @@ resource "edge_container" "runner" {
     });
     expect(
       parseArgs([
+        "--store-url=https://store.takosumi.com",
         "--concurrency",
         "6",
-        "--edge-version=1.1.0",
+        "--edge-version=1.0.1",
         "--include-in-development",
         "--listing",
         "tako/yurucommu",
         "--json",
       ]),
     ).toEqual({
-      storeUrl: null,
+      storeUrl: "https://store.takosumi.com",
       listingFilter: "tako/yurucommu",
       json: true,
       includeInDevelopment: true,
       concurrency: 6,
-      edgeVersion: "1.1.0",
+      edgeVersion: "1.0.1",
     });
     for (const badArgv of [
       ["--unknown"],
       ["--concurrency", "0"],
+      ["--concurrency", "01"],
+      ["--concurrency=04"],
       ["--concurrency", "17"],
       ["--concurrency", "abc"],
       ["--edge-version", "1.0"],
       ["--edge-version", ""],
+      ["--edge-version", "1.1.0"],
+      ["--edge-version=2.0.0"],
+      ["--edge-version=toString"],
       ["--listing"],
       ["--listing", "--json"],
+      ["--listing="],
+      ["--listing=   "],
+      ["--listing=--json"],
+      ["--listing= tako/yurucommu"],
+      ["--store-url"],
+      ["--store-url", "--json"],
       ["--store-url="],
+      ["--store-url=   "],
+      ["--store-url=--json"],
+      ["--store-url= https://store.takosumi.com"],
+      ["--store-url=http://store.takosumi.com"],
+      ["--store-url", "https://localhost"],
+      ["--store-url=https://127.0.0.1"],
     ]) {
       expect(() => parseArgs(badArgv)).toThrow();
     }
+  });
+
+  test("detects child module cycles, deduplicates non-cyclic diamonds, and fails closed on depth overflow", () =>
+    withTempRepo(async (repoDir) => {
+      // 1. True cycle: root -> ./modules/a -> ../b -> ../a
+      const cycleRoot = join(repoDir, "deploy/cycle");
+      const modA = join(cycleRoot, "modules/a");
+      const modB = join(cycleRoot, "modules/b");
+      await mkdir(modA, { recursive: true });
+      await mkdir(modB, { recursive: true });
+      await writeFile(
+        join(cycleRoot, ".terraform.lock.hcl"),
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+      );
+      await writeFile(
+        join(cycleRoot, "main.tf"),
+        `module "a" {\n  source = "./modules/a"\n}\n`,
+      );
+      await writeFile(
+        join(modA, "main.tf"),
+        `module "b" {\n  source = "../b"\n}\n`,
+      );
+      await writeFile(
+        join(modB, "main.tf"),
+        `module "a_again" {\n  source = "../a"\n}\n`,
+      );
+      const cycleAudit = auditModuleDirectory(repoDir, "deploy/cycle", {
+        expectedEdgeProviderVersion: "1.0.1",
+      });
+      expect(cycleAudit.violations.map((v) => v.code)).toContain(
+        "child_module_cycle",
+      );
+
+      // 2. Non-cyclic diamond: root -> a -> shared AND root -> b -> shared (no false cycle, deduplicated)
+      const diamondRoot = join(repoDir, "deploy/diamond");
+      const dA = join(diamondRoot, "modules/a");
+      const dB = join(diamondRoot, "modules/b");
+      const dShared = join(diamondRoot, "modules/shared");
+      await mkdir(dA, { recursive: true });
+      await mkdir(dB, { recursive: true });
+      await mkdir(dShared, { recursive: true });
+      await writeFile(
+        join(diamondRoot, ".terraform.lock.hcl"),
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+      );
+      await writeFile(
+        join(diamondRoot, "main.tf"),
+        `module "a" {\n  source = "./modules/a"\n}\nmodule "b" {\n  source = "./modules/b"\n}\n`,
+      );
+      await writeFile(
+        join(dA, "main.tf"),
+        `module "s" {\n  source = "../shared"\n}\n`,
+      );
+      await writeFile(
+        join(dB, "main.tf"),
+        `module "s" {\n  source = "../shared"\n}\n`,
+      );
+      await writeFile(
+        join(dShared, "main.tf"),
+        `resource "edge_sqlite_database" "db" {\n  name = "shared-db"\n}\n`,
+      );
+      const diamondAudit = auditModuleDirectory(repoDir, "deploy/diamond", {
+        expectedEdgeProviderVersion: "1.0.1",
+        allowedForms: SUPPORTED_EDGE_1_0_1_FORMS,
+      });
+      expect(diamondAudit.violations).toEqual([]);
+      expect(diamondAudit.declaredForms).toEqual(["SQLiteDatabase/1.0.0"]);
+
+      // 3. Depth > MAX_CHILD_MODULE_DEPTH (4) fails closed with child_module_depth_exceeded
+      const deepRoot = join(repoDir, "deploy/deep");
+      let curr = deepRoot;
+      for (let d = 0; d <= 5; d += 1) {
+        await mkdir(curr, { recursive: true });
+        if (d === 0) {
+          await writeFile(
+            join(curr, ".terraform.lock.hcl"),
+            'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+          );
+        }
+        if (d < 5) {
+          await writeFile(
+            join(curr, "main.tf"),
+            `module "n${d + 1}" {\n  source = "./n${d + 1}"\n}\n`,
+          );
+          curr = join(curr, `n${d + 1}`);
+        } else {
+          await writeFile(
+            join(curr, "main.tf"),
+            `resource "edge_container" "hidden" {\n  name = "hidden"\n}\n`,
+          );
+        }
+      }
+      const deepAudit = auditModuleDirectory(repoDir, "deploy/deep", {
+        expectedEdgeProviderVersion: "1.0.1",
+      });
+      expect(deepAudit.violations.map((v) => v.code)).toContain(
+        "child_module_depth_exceeded",
+      );
+    }));
+
+  test("strictly validates .terraform.lock.hcl and contains malformed lockfiles per listing", () =>
+    withTempRepo(async (repoDir) => {
+      // Valid lockfile with comments, constraints, and hashes
+      const validLock = `
+# OpenTofu lockfile
+// line comment
+/* block
+   comment */
+provider "registry.opentofu.org/takos-inc/edge" {
+  version     = "1.0.1"
+  constraints = "~> 1.0"
+  hashes = [
+    "h1:abc123=",
+    "zh:0123456789abcdef",
+  ]
+}
+`;
+      expect(
+        parseLockfileProviders(validLock).get(
+          "registry.opentofu.org/takos-inc/edge",
+        ),
+      ).toBe("1.0.1");
+
+      // Invalid lockfile shapes must throw in parseLockfileProviders
+      const malformedLockfiles = [
+        // Unknown top-level block
+        'resource "edge_module_worker" "app" {\n  name = "x"\n}\n',
+        // Top-level attribute
+        'version = "1.0.1"\n',
+        // Missing label
+        'provider {\n  version = "1.0.1"\n}\n',
+        // Extra label
+        'provider "registry.opentofu.org/takos-inc/edge" "extra" {\n  version = "1.0.1"\n}\n',
+        // Unquoted label
+        'provider edge {\n  version = "1.0.1"\n}\n',
+        // Stray trailing garbage on attribute line
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1" junk\n}\n',
+        // Unknown attribute / nested block
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n  nested {}\n}\n',
+        // Non-string version
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = 101\n}\n',
+        // Interpolated version
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "${var.v}"\n}\n',
+        // Non-SemVer version
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "v1.0.1"\n}\n',
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0"\n}\n',
+        // Missing version
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  constraints = "~> 1.0"\n}\n',
+        // Unterminated block comment
+        '/* unclosed\nprovider "registry.opentofu.org/takos-inc/edge" { version = "1.0.1" }\n',
+        // Duplicate provider address (case-insensitive)
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\nprovider "REGISTRY.OPENTOFU.ORG/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+        // Multiple takos-inc/edge entries across registries
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\nprovider "registry.terraform.io/takos-inc/edge" {\n  version = "1.1.0"\n}\n',
+      ];
+      for (const bad of malformedLockfiles) {
+        expect(() => parseLockfileProviders(bad)).toThrow();
+      }
+
+      // Per-listing containment in a batch: malformed lockfile fails ONLY its own listing
+      const badMod = join(repoDir, "deploy/bad-lock");
+      const goodMod = join(repoDir, "deploy/good-lock");
+      await mkdir(badMod, { recursive: true });
+      await mkdir(goodMod, { recursive: true });
+      await writeFile(
+        join(badMod, "main.tf"),
+        `resource "edge_sqlite_database" "db" {\n  name = "db"\n}\n`,
+      );
+      await writeFile(
+        join(badMod, ".terraform.lock.hcl"),
+        malformedLockfiles[0]!,
+      );
+      await writeFile(
+        join(goodMod, "main.tf"),
+        `resource "edge_sqlite_database" "db" {\n  name = "db"\n}\n`,
+      );
+      await writeFile(join(goodMod, ".terraform.lock.hcl"), validLock);
+
+      const summary = await checkCatalogConformance(
+        [
+          {
+            id: "tako/bad-lock",
+            git: "https://github.com/takos-inc/demo.git",
+            path: "deploy/bad-lock",
+          },
+          {
+            id: "tako/good-lock",
+            git: "https://github.com/takos-inc/demo.git",
+            path: "deploy/good-lock",
+          },
+        ],
+        {
+          expectedEdgeProviderVersion: "1.0.1",
+          allowedForms: SUPPORTED_EDGE_1_0_1_FORMS,
+          resolveGitRefs: async () => [
+            { ref: "refs/tags/v1.0.0", commit: "3".repeat(40) },
+          ],
+          checkoutSource: async () => ({ repoDir, cleanup: () => {} }),
+        },
+      );
+      expect(summary.ok).toBe(false);
+      expect(summary.checkedCount).toBe(2);
+      expect(summary.listings[0]?.ok).toBe(false);
+      expect(summary.listings[0]?.violations.map((v) => v.code)).toContain(
+        "invalid_terraform_lockfile",
+      );
+      expect(summary.listings[1]?.ok).toBe(true);
+    }));
+
+  test("hardens AST detectUnguardedAssetsFetch against strings, comments, destructuring, brackets, and control-flow bypasses", () => {
+    // 1. Strings, template literals, and comments do NOT produce false positives or corrupt braces
+    expect(
+      detectUnguardedAssetsFetch(`
+        // env.ASSETS.fetch(req);
+        /* env.ASSETS.fetch(req); */
+        const a = "env.ASSETS.fetch(req)";
+        const b = \`env.ASSETS.fetch(req)\`;
+        export default {
+          fetch(req, env) {
+            if (env.ASSETS) {
+              const trick = "}";
+              return env.ASSETS.fetch(req);
+            }
+            return new Response(null, { status: 404 });
+          }
+        };
+      `),
+    ).toEqual([]);
+
+    // String cannot spoof an enclosing `if (env.ASSETS) {`
+    expect(
+      detectUnguardedAssetsFetch(`
+        export default {
+          fetch(req, env) {
+            const spoof = "if (env.ASSETS) {";
+            return env.ASSETS.fetch(req);
+          }
+        };
+      `),
+    ).toHaveLength(1);
+
+    // 2. Destructured bare ASSETS.fetch(...) and bracket access env["ASSETS"].fetch(...)
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, { ASSETS }) { return ASSETS.fetch(req); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, { ASSETS }) { if (!ASSETS) return new Response(null, { status: 404 }); return ASSETS.fetch(req); } };`,
+      ),
+    ).toEqual([]);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { return env["ASSETS"].fetch(req); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { return env['ASSETS'].fetch(req); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { return env.ASSETS["fetch"](req); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { if (env["ASSETS"]) return env["ASSETS"].fetch(req); return new Response(null, { status: 404 }); } };`,
+      ),
+    ).toEqual([]);
+    // env?.ASSETS.fetch(req) only guards nullish env, NOT missing ASSETS!
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { return env?.ASSETS.fetch(req); } };`,
+      ),
+    ).toHaveLength(1);
+
+    // 3. Negated checks MUST NOT guard calls inside their then-branch
+    for (const badNegated of [
+      `export default { fetch(req, env) { if (!env.ASSETS) { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS === undefined) { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS == null) { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (typeof env.ASSETS === "undefined") { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS === void 0) { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS === null) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+    ]) {
+      expect(detectUnguardedAssetsFetch(badNegated)).toHaveLength(1);
+    }
+
+    // Valid negated else-branch & early-exit guards
+    for (const validNegated of [
+      `export default { fetch(req, env) { if (!env.ASSETS) { return new Response(null, { status: 404 }); } else { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS == null) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (env.ASSETS === void 0) throw new Error("missing"); return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (!env.ASSETS || isBlocked) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { return !env.ASSETS ? new Response(null, { status: 404 }) : env.ASSETS.fetch(req); } };`,
+    ]) {
+      expect(detectUnguardedAssetsFetch(validNegated)).toEqual([]);
+    }
+
+    // 4. Unrelated prior ternary, inverted ternary, and nested-if early-exit bypasses MUST be caught
+    for (const bypass of [
+      `export default { fetch(req, env) { const x = env.ASSETS ? 1 : 0; return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { return env.ASSETS ? new Response("ok") : env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (other) { if (!env.ASSETS) return new Response(null, { status: 404 }); } return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (!env.ASSETS) { console.log("missing"); } return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (!env.ASSETS && other) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (other || env.ASSETS) { return env.ASSETS.fetch(req); } } };`,
+    ]) {
+      expect(detectUnguardedAssetsFetch(bypass)).toHaveLength(1);
+    }
+  });
+
+  test("tightens detectMissingExtensionlessHtmlRoutes for trailing slashes, relative/case-insensitive links, comments/prefetch, and all not_found_handling modes", async () => {
+    // Trailing slash, relative links, uppercase HREF, and comment/prefetch mentioning .html
+    const htmlWithVariants = `
+      <html>
+        <head><link rel="prefetch" href="/editor.html"></head>
+        <body>
+          <!-- editor.html and <a href="/ghost">commented out</a> -->
+          <a HREF="/editor/">Editor</a>
+          <a href="./docs">Docs</a>
+          <a href="about">About</a>
+          <form ACTION="./submit?next=1"></form>
+          <script>const s = '<a href="/ghost2">not a real link</a>';</script>
+        </body>
+      </html>
+    `;
+    const result = detectMissingExtensionlessHtmlRoutes(
+      [
+        "index.html",
+        "editor.html",
+        "docs.html",
+        "about.html",
+        "submit.html",
+        "ghost.html",
+        "ghost2.html",
+      ],
+      htmlWithVariants,
+    );
+    expect(result.brokenCleanRoutes).toEqual([
+      "about",
+      "docs",
+      "editor",
+      "submit",
+    ]);
+
+    // Trailing-slash link `/editor/` is satisfied if `editor/index.html` exists
+    expect(
+      detectMissingExtensionlessHtmlRoutes(
+        ["index.html", "editor.html", "editor/index.html"],
+        `<a href="/editor/">Editor</a>`,
+      ).brokenCleanRoutes,
+    ).toEqual([]);
+
+    // verifyArtifactManifests enforces static HTML routes for "none", "404-page", and null too (not just SPA)
+    const indexHtml = `<html><body><a href="/editor/">Editor</a></body></html>`;
+    const editorHtml = `<html><body>editor</body></html>`;
+    const assetsManifest = JSON.stringify({
+      files: [
+        {
+          path: "index.html",
+          url: "https://cdn.takosumi.com/static-none/index.html",
+          sha256: sha256(indexHtml),
+          mediaType: "text/html",
+        },
+        {
+          path: "editor.html",
+          url: "https://cdn.takosumi.com/static-none/editor.html",
+          sha256: sha256(editorHtml),
+          mediaType: "text/html",
+        },
+      ],
+    });
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.endsWith("assets-manifest.json")) {
+        return new Response(assetsManifest, { status: 200 });
+      }
+      if (u.endsWith("index.html"))
+        return new Response(indexHtml, { status: 200 });
+      return new Response(editorHtml, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    for (const mode of ["single_page_application", "none", "404-page", null]) {
+      const res = await verifyArtifactManifests(
+        [
+          {
+            kind: "assets",
+            url: "https://cdn.takosumi.com/static-none/assets-manifest.json",
+            sha256: sha256(assetsManifest),
+          },
+        ],
+        mockFetch,
+        4,
+        {},
+        {
+          checkStaticHtmlRoutes: true,
+          isStaticOnly: true,
+          notFoundHandling: mode,
+        },
+      );
+      expect(res.violations.map((v) => v.code)).toEqual([
+        "missing_extensionless_html_route",
+      ]);
+    }
+  });
+
+  test("mapBounded aborts new dequeues, drains in-flight tasks, and checkListingConformance contains unexpected audit errors", async () => {
+    const started: number[] = [];
+    let inflightFinished = false;
+
+    await expect(
+      mapBounded([0, 1, 2, 3, 4], 2, async (item) => {
+        started.push(item);
+        if (item === 0) {
+          await new Promise((r) => setTimeout(r, 10));
+          throw new Error("first-boom");
+        }
+        if (item === 1) {
+          await new Promise((r) => setTimeout(r, 40));
+          inflightFinished = true;
+          throw new Error("second-boom");
+        }
+        return item;
+      }),
+    ).rejects.toThrow("first-boom");
+
+    expect(inflightFinished).toBe(true);
+    expect(started).toEqual([0, 1]);
+
+    // Unexpected exception from auditModule is contained per listing and cleanup still runs
+    let cleanedUp = 0;
+    const summary = await checkCatalogConformance(
+      [
+        {
+          id: "tako/crashes",
+          git: "https://github.com/takos-inc/demo.git",
+          path: "deploy/a",
+        },
+        {
+          id: "tako/healthy",
+          git: "https://github.com/takos-inc/demo.git",
+          path: "deploy/b",
+        },
+      ],
+      {
+        listingConcurrency: 2,
+        resolveGitRefs: async () => [
+          { ref: "refs/tags/v1.0.0", commit: "4".repeat(40) },
+        ],
+        checkoutSource: async () => ({
+          repoDir: "/tmp/unused",
+          cleanup: () => {
+            cleanedUp += 1;
+          },
+        }),
+        auditModule: (_repoDir, modPath) => {
+          if (modPath === "deploy/a") {
+            throw new Error("simulated filesystem fault");
+          }
+          return {
+            tfFileCount: 1,
+            hasLockfile: true,
+            edgeProviderVersion: "1.0.1",
+            hasTakosumiManifest: false,
+            isStaticOnly: false,
+            notFoundHandling: null,
+            declaredResources: [],
+            declaredForms: [],
+            rotatableResources: [],
+            artifactPins: [],
+            violations: [],
+          };
+        },
+      },
+    );
+    expect(cleanedUp).toBe(2);
+    expect(summary.ok).toBe(false);
+    expect(summary.listings[0]?.ok).toBe(false);
+    expect(summary.listings[0]?.violations.map((v) => v.code)).toEqual([
+      "module_audit_error",
+    ]);
+    expect(summary.listings[1]?.ok).toBe(true);
   });
 });
