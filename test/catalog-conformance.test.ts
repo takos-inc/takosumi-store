@@ -9,14 +9,19 @@ import {
   checkListingConformance,
   defaultCheckoutSource,
   defaultResolveGitRefs,
+  detectMissingExtensionlessHtmlRoutes,
+  detectUnguardedAssetsFetch,
+  extractEdgeProviderVersion,
   extractHclExecutableCode,
   extractLifecycleBlocks,
   fetchVisibleListingsFromStore,
   parseHclAssignments,
+  parseLockfileProviders,
   parseLsRemoteOutput,
   parseSafeModulePath,
   selectTargetGitRef,
   stripHclComments,
+  SUPPORTED_EDGE_1_0_1_FORMS,
   validateGitRef,
   validateManifestMediaType,
   validatePublicHttpsArtifactUrl,
@@ -25,6 +30,8 @@ import {
   verifyArtifactManifests,
   type GitRemoteRef,
 } from "../scripts/catalog-conformance.ts";
+import { parseArgs } from "../scripts/check-catalog-conformance.ts";
+import { OFFICIAL_SOURCES } from "../scripts/load-official-listings.ts";
 
 function sha256(content: string | Uint8Array): string {
   return createHash("sha256").update(content).digest("hex");
@@ -1390,5 +1397,342 @@ variable "assets_manifest_url" {
     expect(noRetryRedirect.violations.map((v) => v.code)).toEqual([
       "artifact_manifest_unreachable",
     ]);
+  });
+});
+
+describe("catalog conformance — 45-app Edge 1.0.1 provider, Form inventory, child modules, and runtime guards", () => {
+  test("parses takos-inc/edge version from .terraform.lock.hcl and enforces expectedEdgeProviderVersion", () =>
+    withTempRepo(async (repoDir) => {
+      const modDir = join(repoDir, "deploy/takoform-edge-v1");
+      await mkdir(modDir, { recursive: true });
+      await writeFile(join(modDir, "main.tf"), VALID_EDGE_MAIN_TF);
+      await writeFile(
+        join(modDir, "variables.tf"),
+        makeVariablesTf(
+          "https://cdn.takosumi.com/w/worker-manifest.json",
+          "a".repeat(64),
+          "https://cdn.takosumi.com/w/schema-manifest.json",
+          "b".repeat(64),
+        ),
+      );
+      const lock101 = `
+provider "registry.opentofu.org/hashicorp/random" {
+  version = "3.9.0"
+}
+provider "registry.opentofu.org/takos-inc/edge" {
+  version     = "1.0.1"
+  constraints = "~> 1.0"
+}
+`;
+      await writeFile(join(modDir, ".terraform.lock.hcl"), lock101);
+      const providers = parseLockfileProviders(lock101);
+      expect(providers.get("registry.opentofu.org/takos-inc/edge")).toBe(
+        "1.0.1",
+      );
+      expect(extractEdgeProviderVersion(lock101)).toBe("1.0.1");
+
+      const okAudit = auditModuleDirectory(repoDir, "deploy/takoform-edge-v1", {
+        expectedEdgeProviderVersion: "1.0.1",
+        allowedForms: SUPPORTED_EDGE_1_0_1_FORMS,
+      });
+      expect(okAudit.violations).toEqual([]);
+      expect(okAudit.edgeProviderVersion).toBe("1.0.1");
+      expect(okAudit.declaredForms).toEqual([
+        "SQLiteMigrationApplication/1.0.0",
+        "SQLiteMigrationSet/1.0.0",
+        "WorkerBundle/1.0.0",
+        "WorkerVersion/1.0.0",
+      ]);
+
+      // Version drift (1.1.0 vs 1.0.1) fails closed.
+      await writeFile(
+        join(modDir, ".terraform.lock.hcl"),
+        lock101.replace('"1.0.1"', '"1.1.0"'),
+      );
+      const driftAudit = auditModuleDirectory(
+        repoDir,
+        "deploy/takoform-edge-v1",
+        {
+          expectedEdgeProviderVersion: "1.0.1",
+        },
+      );
+      expect(driftAudit.edgeProviderVersion).toBe("1.1.0");
+      expect(driftAudit.violations.map((v) => v.code)).toContain(
+        "edge_provider_version_mismatch",
+      );
+
+      // Missing takos-inc/edge pin fails closed.
+      await writeFile(
+        join(modDir, ".terraform.lock.hcl"),
+        'provider "registry.opentofu.org/hashicorp/random" {\n  version = "3.9.0"\n}\n',
+      );
+      const missingPinAudit = auditModuleDirectory(
+        repoDir,
+        "deploy/takoform-edge-v1",
+        {
+          expectedEdgeProviderVersion: "1.0.1",
+        },
+      );
+      expect(missingPinAudit.edgeProviderVersion).toBeNull();
+      expect(missingPinAudit.violations.map((v) => v.code)).toContain(
+        "missing_edge_provider_pin",
+      );
+    }));
+
+  test("audits local relative child modules, detects unsupported Edge Forms, and blocks child path traversal", () =>
+    withTempRepo(async (repoDir) => {
+      const modDir = join(repoDir, "deploy/takoform-edge-v1");
+      const childDir = join(modDir, "modules/edge-sqlite-app");
+      await mkdir(childDir, { recursive: true });
+      await writeFile(
+        join(modDir, "main.tf"),
+        `
+module "app" {
+  source = "./modules/edge-sqlite-app"
+}
+`,
+      );
+      await writeFile(
+        join(modDir, "variables.tf"),
+        makeVariablesTf(
+          "https://cdn.takosumi.com/child/worker-manifest.json",
+          "a".repeat(64),
+          "https://cdn.takosumi.com/child/schema-manifest.json",
+          "b".repeat(64),
+        ),
+      );
+      await writeFile(
+        join(modDir, ".terraform.lock.hcl"),
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+      );
+      await writeFile(
+        join(childDir, "main.tf"),
+        `
+${VALID_EDGE_MAIN_TF}
+resource "edge_sqlite_database" "db" {
+  name = "demo-db"
+}
+resource "edge_container" "runner" {
+  count = 0
+  name  = "demo-runner"
+}
+`,
+      );
+
+      const audit = auditModuleDirectory(repoDir, "deploy/takoform-edge-v1", {
+        expectedEdgeProviderVersion: "1.0.1",
+        allowedForms: SUPPORTED_EDGE_1_0_1_FORMS,
+      });
+      expect(audit.declaredForms).toContain("SQLiteDatabase/1.0.0");
+      expect(audit.declaredForms).toContain("Container/1.0.0");
+      expect(audit.rotatableResources).toContain(
+        "module.app.edge_worker_bundle.app",
+      );
+      expect(audit.violations.map((v) => v.code)).toEqual([
+        "unsupported_edge_form",
+      ]);
+
+      // Child module path escaping repo root is refused.
+      await writeFile(
+        join(modDir, "main.tf"),
+        `module "escape" {\n  source = "../../../../outside"\n}\n`,
+      );
+      const escapeAudit = auditModuleDirectory(
+        repoDir,
+        "deploy/takoform-edge-v1",
+      );
+      expect(escapeAudit.violations.map((v) => v.code)).toContain(
+        "invalid_module_path",
+      );
+    }));
+
+  test("detects unguarded ASSETS.fetch (Homer) while allowing guarded patterns (Yurucommu/Dashy)", async () => {
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { async fetch(request, env) { if (url.pathname === "/config") return new Response("ok"); return env.ASSETS.fetch(request); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { async fetch(request, env) { return env.ASSETS ? env.ASSETS.fetch(request) : new Response(null, { status: 404 }); } };`,
+      ),
+    ).toEqual([]);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { async fetch(request, env) { return env.ASSETS?.fetch(request) ?? new Response(null, { status: 404 }); } };`,
+      ),
+    ).toEqual([]);
+    expect(
+      detectUnguardedAssetsFetch(
+        `function mount(app) { app.all("*", async (c) => { if (c.env.ASSETS) { const res = await c.env.ASSETS.fetch(c.req.raw); if (res.status === 404) { return c.env.ASSETS.fetch(new Request(indexUrl)); } } }); }`,
+      ),
+    ).toEqual([]);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { if (!env.ASSETS) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+      ),
+    ).toEqual([]);
+    // Minified braceless `if(r.env.ASSETS)return r.env.ASSETS.fetch(...)` (Vyline pattern) is guarded.
+    expect(
+      detectUnguardedAssetsFetch(
+        `e.all("*",async(r)=>{if(r.env.ASSETS)return r.env.ASSETS.fetch(r.req.raw);return r.text("Not Found",404)})`,
+      ),
+    ).toEqual([]);
+
+    const badWorker =
+      "export default { fetch(req, env) { return env.ASSETS.fetch(req); } };\n";
+    const manifest = JSON.stringify({
+      entrypoint: "index.mjs",
+      files: [
+        {
+          path: "index.mjs",
+          url: "https://cdn.takosumi.com/homer/index.mjs",
+          sha256: sha256(badWorker),
+          mediaType: "application/javascript+module",
+        },
+      ],
+    });
+    const res = await verifyArtifactManifests(
+      [
+        {
+          kind: "worker",
+          url: "https://cdn.takosumi.com/homer/worker-manifest.json",
+          sha256: sha256(manifest),
+        },
+      ],
+      (async (input: RequestInfo | URL) =>
+        new Response(
+          String(input).endsWith("index.mjs") ? badWorker : manifest,
+          { status: 200 },
+        )) as unknown as typeof fetch,
+      4,
+      {},
+      { checkWorkerAssetsGuard: true },
+    );
+    expect(res.violations.map((v) => v.code)).toEqual([
+      "unguarded_assets_binding_call",
+    ]);
+  });
+
+  test("detects missing extensionless HTML routes linked from index.html (JSON Crack) without false positives", async () => {
+    const indexHtml = `<html><body><a href="/editor">Editor</a><a href="/docs">Docs</a></body></html>`;
+    const missing = detectMissingExtensionlessHtmlRoutes(
+      ["index.html", "editor.html", "docs.html", "404.html"],
+      indexHtml,
+    );
+    expect(missing.brokenCleanRoutes).toEqual(["docs", "editor"]);
+
+    const fixed = detectMissingExtensionlessHtmlRoutes(
+      ["index.html", "editor.html", "editor", "docs.html", "docs"],
+      indexHtml,
+    );
+    expect(fixed.brokenCleanRoutes).toEqual([]);
+
+    // Explicitly .html-linked pages (e.g. PDF.js web/viewer.html) do NOT trigger.
+    const dotHtmlLinked = detectMissingExtensionlessHtmlRoutes(
+      ["index.html", "web/viewer.html"],
+      `<html><body><a href="web/viewer.html">Viewer</a></body></html>`,
+    );
+    expect(dotHtmlLinked.brokenCleanRoutes).toEqual([]);
+
+    const editorHtml = "<html><body>editor</body></html>";
+    const assetsManifest = JSON.stringify({
+      files: [
+        {
+          path: "index.html",
+          url: "https://cdn.takosumi.com/jc/index.html",
+          sha256: sha256(indexHtml),
+          mediaType: "text/html",
+        },
+        {
+          path: "editor.html",
+          url: "https://cdn.takosumi.com/jc/editor.html",
+          sha256: sha256(editorHtml),
+          mediaType: "text/html",
+        },
+      ],
+    });
+    const res = await verifyArtifactManifests(
+      [
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/jc/assets-manifest.json",
+          sha256: sha256(assetsManifest),
+        },
+      ],
+      (async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("assets-manifest.json")) {
+          return new Response(assetsManifest, { status: 200 });
+        }
+        if (u.endsWith("index.html")) {
+          return new Response(indexHtml, { status: 200 });
+        }
+        return new Response(editorHtml, { status: 200 });
+      }) as unknown as typeof fetch,
+      4,
+      {},
+      {
+        checkStaticHtmlRoutes: true,
+        isStaticOnly: true,
+        notFoundHandling: "single_page_application",
+      },
+    );
+    expect(res.violations.map((v) => v.code)).toEqual([
+      "missing_extensionless_html_route",
+    ]);
+  });
+
+  test("OFFICIAL_SOURCES covers 45 visible listings + 1 in_development and CLI parseArgs fails closed", () => {
+    const visible = OFFICIAL_SOURCES.filter(
+      (s) => s.availability === "visible",
+    );
+    const inDev = OFFICIAL_SOURCES.filter(
+      (s) => s.availability === "in_development",
+    );
+    expect(visible).toHaveLength(45);
+    expect(inDev.map((s) => `${s.scope}/${s.slug}`)).toEqual([
+      "tako/takos-computer",
+    ]);
+
+    expect(parseArgs([])).toEqual({
+      storeUrl: null,
+      listingFilter: null,
+      json: false,
+      includeInDevelopment: false,
+      concurrency: 4,
+      edgeVersion: "1.0.1",
+    });
+    expect(
+      parseArgs([
+        "--concurrency",
+        "6",
+        "--edge-version=1.1.0",
+        "--include-in-development",
+        "--listing",
+        "tako/yurucommu",
+        "--json",
+      ]),
+    ).toEqual({
+      storeUrl: null,
+      listingFilter: "tako/yurucommu",
+      json: true,
+      includeInDevelopment: true,
+      concurrency: 6,
+      edgeVersion: "1.1.0",
+    });
+    for (const badArgv of [
+      ["--unknown"],
+      ["--concurrency", "0"],
+      ["--concurrency", "17"],
+      ["--concurrency", "abc"],
+      ["--edge-version", "1.0"],
+      ["--edge-version", ""],
+      ["--listing"],
+      ["--listing", "--json"],
+      ["--store-url="],
+    ]) {
+      expect(() => parseArgs(badArgv)).toThrow();
+    }
   });
 });
