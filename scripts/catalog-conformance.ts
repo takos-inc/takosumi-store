@@ -1834,6 +1834,7 @@ export function resolveHclObjectExpr(
   expr: string | undefined,
   locals: ReadonlyMap<string, string>,
   visited = new Set<string>(),
+  options: { readonly strict?: boolean } = {},
 ): Map<string, string> | null {
   if (!expr) return null;
   const clean = unwrapOuterParens(stripHclComments(expr).trim());
@@ -1845,17 +1846,21 @@ export function resolveHclObjectExpr(
     if (visited.has(name)) return null;
     const nextVisited = new Set(visited);
     nextVisited.add(name);
-    return resolveHclObjectExpr(locals.get(name), locals, nextVisited);
+    return resolveHclObjectExpr(locals.get(name), locals, nextVisited, options);
   }
 
   const mergeInner = readBalancedParenCall(clean, "merge");
   if (mergeInner !== null) {
     const args = splitTopLevelHclArgs(mergeInner);
+    if (options.strict && args.length === 0) return null;
     const merged = new Map<string, string>();
     let resolvedAny = false;
     for (const arg of args) {
-      const part = resolveHclObjectExpr(arg, locals, visited);
-      if (!part) continue;
+      const part = resolveHclObjectExpr(arg, locals, visited, options);
+      if (!part) {
+        if (options.strict) return null;
+        continue;
+      }
       resolvedAny = true;
       for (const [k, v] of part) {
         merged.set(k, v);
@@ -1866,8 +1871,19 @@ export function resolveHclObjectExpr(
 
   const ternary = splitTopLevelHclTernary(clean);
   if (ternary) {
-    const thenAttrs = resolveHclObjectExpr(ternary.thenExpr, locals, visited);
-    const elseAttrs = resolveHclObjectExpr(ternary.elseExpr, locals, visited);
+    const thenAttrs = resolveHclObjectExpr(
+      ternary.thenExpr,
+      locals,
+      visited,
+      options,
+    );
+    const elseAttrs = resolveHclObjectExpr(
+      ternary.elseExpr,
+      locals,
+      visited,
+      options,
+    );
+    if (options.strict && (!thenAttrs || !elseAttrs)) return null;
     if (!thenAttrs && !elseAttrs) return null;
     const combined = new Map<string, string>();
     if (elseAttrs) {
@@ -2941,7 +2957,7 @@ function collectManifestOutputReferences(
 // Containment & symlink-free filesystem resolution
 // ---------------------------------------------------------------------------
 
-function resolveContainedPathNoSymlink(
+export function resolveContainedPathNoSymlink(
   repoReal: string,
   repoDir: string,
   segments: readonly string[],

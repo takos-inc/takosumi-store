@@ -19,21 +19,30 @@
  * `edge_worker_cron_trigger`, `edge_worker_custom_domain`) or child modules.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import {
   detectMissingExtensionlessHtmlRoutes,
   detectUnguardedAssetsFetch,
   parseHclAssignments,
   parseHclObjectAttributes,
   parseHclStringLiteral,
+  resolveContainedPathNoSymlink,
   resolveHclObjectExpr,
   scanHclBlockItems,
   stripHclComments,
 } from "./catalog-conformance.ts";
 
 export const DEFAULT_COMPATIBILITY_DATE = "2026-04-01";
+
+const SUPPORTED_TOP_LEVEL_BLOCKS = new Set([
+  "terraform",
+  "locals",
+  "variable",
+  "resource",
+  "output",
+]);
 
 const SUPPORTED_V1_RESOURCES = new Set([
   "edge_module_worker",
@@ -43,6 +52,21 @@ const SUPPORTED_V1_RESOURCES = new Set([
   "edge_worker_deployment",
   "edge_worker_endpoint",
   "edge_kv_namespace",
+]);
+
+const SUPPORTED_WORKER_VERSION_SPEC_KEYS = new Set([
+  "worker",
+  "bundle",
+  "handlers",
+  "assets",
+  "vars_json",
+  "kv_bindings",
+]);
+
+const SUPPORTED_ASSETS_SPEC_KEYS = new Set([
+  "bundle",
+  "run_worker_first",
+  "not_found_handling",
 ]);
 
 const RETIRED_V1_LOCAL_NAMES = new Set([
@@ -276,6 +300,175 @@ function reindentMultilineExpr(text: string, baseSpaces: number): string {
   ].join("\n");
 }
 
+function parseSafeRelativeSegments(rawPath: string, label: string): string[] {
+  if (
+    rawPath.length === 0 ||
+    rawPath.includes("\0") ||
+    rawPath.includes("\\") ||
+    rawPath.startsWith("/") ||
+    /^[A-Za-z]:/u.test(rawPath)
+  ) {
+    throw new Error(`Unsafe relative path in ${label}: "${rawPath}"`);
+  }
+  const segments = rawPath.split("/");
+  for (const seg of segments) {
+    if (seg === "" || seg === "." || seg === "..") {
+      throw new Error(`Unsafe path segment in ${label}: "${rawPath}"`);
+    }
+  }
+  return segments;
+}
+
+function resolveContainedArtifactFile(
+  sourceDirReal: string,
+  sourceDir: string,
+  candidates: readonly (readonly string[])[],
+): string | null {
+  for (const segments of candidates) {
+    const check = resolveContainedPathNoSymlink(
+      sourceDirReal,
+      sourceDir,
+      segments,
+      "file",
+    );
+    if (check.ok) return check.realPath;
+    if (check.code === "missing") continue;
+    throw new Error(
+      `Refusing unsafe artifact path "${segments.join("/")}": ${check.message}`,
+    );
+  }
+  return null;
+}
+
+function resolveSafeOutputDir(
+  outputDir: string,
+  sourceDirReal: string,
+): string {
+  // Reject symlinked or non-directory outputDir itself (even broken symlinks).
+  try {
+    const st = lstatSync(outputDir);
+    if (st.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to write to symlinked output directory: ${outputDir}`,
+      );
+    }
+    if (!st.isDirectory()) {
+      throw new Error(
+        `Output path exists and is not a directory: ${outputDir}`,
+      );
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+
+  // Walk upward to nearest existing ancestor so symlinked ancestors pointing at
+  // sourceDir are caught before mkdir/write.
+  const trailing: string[] = [];
+  let cursor = outputDir;
+  while (true) {
+    try {
+      lstatSync(cursor);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      const parent = dirname(cursor);
+      if (parent === cursor) break;
+      trailing.unshift(cursor.slice(parent.length).replace(/^[/\\]+/u, ""));
+      cursor = parent;
+    }
+  }
+  const existingReal = realpathSync(cursor);
+  const canonicalOutput =
+    trailing.length > 0 ? join(existingReal, ...trailing) : existingReal;
+  const sourcePrefix = sourceDirReal.endsWith(sep)
+    ? sourceDirReal
+    : `${sourceDirReal}${sep}`;
+  if (
+    canonicalOutput === sourceDirReal ||
+    canonicalOutput.startsWith(sourcePrefix)
+  ) {
+    throw new Error(
+      "Refusing to overwrite source directory in place; specify a distinct --output directory",
+    );
+  }
+  return canonicalOutput;
+}
+
+function assertSafeOutputFile(
+  outputDirReal: string,
+  outputDir: string,
+  fileName: string,
+): string {
+  const target = join(outputDir, fileName);
+  try {
+    const st = lstatSync(target);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(
+        `Refusing to overwrite symlink or non-regular file: ${target}`,
+      );
+    }
+    const realTarget = realpathSync(target);
+    const outPrefix = outputDirReal.endsWith(sep)
+      ? outputDirReal
+      : `${outputDirReal}${sep}`;
+    if (!realTarget.startsWith(outPrefix)) {
+      throw new Error(
+        `Output file escapes target directory containment: ${target}`,
+      );
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  return target;
+}
+
+function parseHclStringList(
+  expr: string | undefined,
+  locals: ReadonlyMap<string, string>,
+  visited = new Set<string>(),
+): string[] | null {
+  if (!expr) return null;
+  const clean = stripHclComments(expr).trim();
+  const localMatch = /^local\.([A-Za-z_][A-Za-z0-9_-]*)$/u.exec(clean);
+  if (localMatch) {
+    const name = localMatch[1]!;
+    if (visited.has(name)) return null;
+    const nextVisited = new Set(visited);
+    nextVisited.add(name);
+    return parseHclStringList(locals.get(name), locals, nextVisited);
+  }
+  if (!clean.startsWith("[") || !clean.endsWith("]")) return null;
+  const inner = clean.slice(1, -1).trim();
+  if (!inner) return [];
+
+  const values: string[] = [];
+  let i = 0;
+  while (i < inner.length) {
+    while (i < inner.length && (/\s/u.test(inner[i]!) || inner[i] === ",")) {
+      i += 1;
+    }
+    if (i >= inner.length) break;
+    if (inner[i] !== '"') return null;
+    const start = i;
+    i += 1;
+    let escaped = false;
+    while (i < inner.length) {
+      const ch = inner[i]!;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') {
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+    const literal = parseHclStringLiteral(inner.slice(start, i));
+    if (literal === null) return null;
+    values.push(literal);
+  }
+  return values;
+}
+
 function alignAttrLines(
   entries: ReadonlyArray<readonly [string, string]>,
   indent: string,
@@ -297,26 +490,37 @@ export async function migrateEdgeV1Module(
       `Invalid compatibilityDate "${compatibilityDate}" (expected YYYY-MM-DD)`,
     );
   }
-  if (!existsSync(sourceDir)) {
+  if (!existsSync(sourceDir) || !statSync(sourceDir).isDirectory()) {
     throw new Error(`Source directory does not exist: ${sourceDir}`);
   }
-  if (outputDir && outputDir === sourceDir) {
-    throw new Error(
-      "Refusing to overwrite source directory in place; specify a distinct --output directory",
-    );
-  }
+  const sourceDirReal = realpathSync(sourceDir);
+  const canonicalOutputDir = outputDir
+    ? resolveSafeOutputDir(outputDir, sourceDirReal)
+    : null;
 
-  const tfNames = (await readdir(sourceDir, { withFileTypes: true }))
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".tf"))
-    .map((entry) => entry.name)
-    .sort();
-  if (tfNames.length === 0) {
+  const tfEntries = (await readdir(sourceDir, { withFileTypes: true }))
+    .filter((entry) => entry.name.endsWith(".tf"))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const tfPaths: string[] = [];
+  for (const entry of tfEntries) {
+    const check = resolveContainedPathNoSymlink(
+      sourceDirReal,
+      sourceDir,
+      [entry.name],
+      "file",
+    );
+    if (!check.ok) {
+      throw new Error(
+        `Refusing unsafe Terraform source file "${entry.name}": ${check.message}`,
+      );
+    }
+    tfPaths.push(check.realPath);
+  }
+  if (tfPaths.length === 0) {
     throw new Error(`No .tf files found in ${sourceDir}`);
   }
 
-  const tfSources = await Promise.all(
-    tfNames.map((name) => readFile(join(sourceDir, name), "utf8")),
-  );
+  const tfSources = await Promise.all(tfPaths.map((p) => readFile(p, "utf8")));
 
   const locals = new Map<string, string>();
   const resources: Array<{
@@ -332,6 +536,16 @@ export async function migrateEdgeV1Module(
       if (item.type === "module") {
         throw new Error(
           `Child module calls ("${item.labels[0] ?? ""}") are not supported by static/starter migrator`,
+        );
+      }
+      if (item.type === "data") {
+        throw new Error(
+          `Unsupported data source block "data.${item.labels.join(".")}" — migrate modules with data sources manually`,
+        );
+      }
+      if (!SUPPORTED_TOP_LEVEL_BLOCKS.has(item.type)) {
+        throw new Error(
+          `Unsupported top-level Terraform block "${item.type}" — migrate this module manually`,
         );
       }
       if (item.type === "locals") {
@@ -376,21 +590,24 @@ export async function migrateEdgeV1Module(
     workerAssigns.get("name")?.trim() ?? "var.project_name";
 
   const versionAssigns = parseHclAssignments(versionRes.body);
-  const versionSpec = resolveHclObjectExpr(versionAssigns.get("spec"), locals);
+  const versionSpec = resolveHclObjectExpr(
+    versionAssigns.get("spec"),
+    locals,
+    new Set(),
+    { strict: true },
+  );
   if (!versionSpec) {
-    throw new Error("Unable to parse edge_worker_version.spec object");
+    throw new Error(
+      "Unable to strictly parse edge_worker_version.spec object (unresolvable expression or merge() argument)",
+    );
   }
 
-  // Reject v1 features outside static/starter scope
-  for (const unsupportedSpecKey of [
-    "sqlite_bindings",
-    "bucket_bindings",
-    "queue_producer_bindings",
-    "required_sensitive_vars",
-  ]) {
-    if (versionSpec.has(unsupportedSpecKey)) {
+  // Closed allowlist of edge_worker_version.spec keys (fail closed on any
+  // stateful/secret/advanced binding or runtime feature outside static/starter scope).
+  for (const specKey of versionSpec.keys()) {
+    if (!SUPPORTED_WORKER_VERSION_SPEC_KEYS.has(specKey)) {
       throw new Error(
-        `Unsupported edge_worker_version.spec.${unsupportedSpecKey} — migrate stateful/secret modules manually`,
+        `Unsupported edge_worker_version.spec.${specKey} — migrate stateful/advanced modules manually`,
       );
     }
   }
@@ -414,9 +631,52 @@ export async function migrateEdgeV1Module(
     throw new Error("edge_worker_version declares neither bundle nor assets");
   }
 
-  const assetsSpec = hasAssets
-    ? resolveHclObjectExpr(versionSpec.get("assets"), locals)
-    : null;
+  // Strictly validate handlers list (fail closed on scheduled/queue/email/tail or dynamic expressions).
+  if (versionSpec.has("handlers")) {
+    const parsedHandlers = parseHclStringList(
+      versionSpec.get("handlers"),
+      locals,
+    );
+    if (parsedHandlers === null) {
+      throw new Error(
+        `Unsupported dynamic edge_worker_version.spec.handlers expression: ${versionSpec.get("handlers")}`,
+      );
+    }
+    if (!hasCode && parsedHandlers.length > 0) {
+      throw new Error(
+        `Static-only module declares non-empty handlers: [${parsedHandlers.join(", ")}]`,
+      );
+    }
+    for (const handler of parsedHandlers) {
+      if (handler !== "fetch") {
+        throw new Error(
+          `Unsupported edge_worker_version.spec.handlers entry "${handler}" — migrate scheduled/queue/event workers manually`,
+        );
+      }
+    }
+  }
+
+  let assetsSpec: Map<string, string> | null = null;
+  if (hasAssets) {
+    assetsSpec = resolveHclObjectExpr(
+      versionSpec.get("assets"),
+      locals,
+      new Set(),
+      { strict: true },
+    );
+    if (!assetsSpec) {
+      throw new Error(
+        "Unable to strictly parse edge_worker_version.spec.assets object",
+      );
+    }
+    for (const assetsKey of assetsSpec.keys()) {
+      if (!SUPPORTED_ASSETS_SPEC_KEYS.has(assetsKey)) {
+        throw new Error(
+          `Unsupported edge_worker_version.spec.assets.${assetsKey} — migrate manually`,
+        );
+      }
+    }
+  }
   const rawNotFound =
     parseHclStringLiteral(assetsSpec?.get("not_found_handling")) ?? "none";
   const notFoundHandling = hasAssets
@@ -479,52 +739,92 @@ export async function migrateEdgeV1Module(
     );
   }
 
-  // Local artifact checks (unguarded ASSETS.fetch & clean HTML routes)
+  // Local artifact checks (unguarded ASSETS.fetch & clean HTML routes),
+  // enforcing strict containment + no-symlink resolution on every read.
   const unguardedAssetsFetchFindings: string[] = [];
   const cleanHtmlRoutesAutoHandled: string[] = [];
-  const artifactsDir = join(sourceDir, "artifacts");
-  if (hasCode && existsSync(join(artifactsDir, "worker-manifest.json"))) {
-    const workerManifest = JSON.parse(
-      await readFile(join(artifactsDir, "worker-manifest.json"), "utf8"),
-    ) as { files?: Array<{ path?: string }> };
-    for (const f of workerManifest.files ?? []) {
-      if (typeof f.path !== "string") continue;
-      const candidates = [
-        join(artifactsDir, f.path),
-        join(artifactsDir, "worker", f.path),
-      ];
-      const localFile = candidates.find((p) => existsSync(p));
-      if (!localFile) continue;
-      const jsSource = await readFile(localFile, "utf8");
-      const findings = detectUnguardedAssetsFetch(jsSource);
-      for (const finding of findings) {
-        unguardedAssetsFetchFindings.push(`${f.path}: ${finding}`);
+  const artifactsDirCheck = resolveContainedPathNoSymlink(
+    sourceDirReal,
+    sourceDir,
+    ["artifacts"],
+    "directory",
+  );
+  if (!artifactsDirCheck.ok && artifactsDirCheck.code !== "missing") {
+    throw new Error(
+      `Refusing unsafe artifacts directory: ${artifactsDirCheck.message}`,
+    );
+  }
+
+  if (artifactsDirCheck.ok) {
+    if (hasCode) {
+      const workerManifestPath = resolveContainedArtifactFile(
+        sourceDirReal,
+        sourceDir,
+        [["artifacts", "worker-manifest.json"]],
+      );
+      if (workerManifestPath) {
+        const workerManifest = JSON.parse(
+          await readFile(workerManifestPath, "utf8"),
+        ) as { files?: Array<{ path?: string }> };
+        for (const f of workerManifest.files ?? []) {
+          if (typeof f.path !== "string") continue;
+          const relSegments = parseSafeRelativeSegments(
+            f.path,
+            "worker-manifest.json",
+          );
+          const localFile = resolveContainedArtifactFile(
+            sourceDirReal,
+            sourceDir,
+            [
+              ["artifacts", ...relSegments],
+              ["artifacts", "worker", ...relSegments],
+            ],
+          );
+          if (!localFile) continue;
+          const jsSource = await readFile(localFile, "utf8");
+          const findings = detectUnguardedAssetsFetch(jsSource);
+          for (const finding of findings) {
+            unguardedAssetsFetchFindings.push(`${f.path}: ${finding}`);
+          }
+        }
+        if (unguardedAssetsFetchFindings.length > 0 && !hasAssets) {
+          throw new Error(
+            `Code-only worker calls env.ASSETS.fetch without an assets bundle: ${unguardedAssetsFetchFindings.join("; ")}`,
+          );
+        }
       }
     }
-    if (unguardedAssetsFetchFindings.length > 0 && !hasAssets) {
-      throw new Error(
-        `Code-only worker calls env.ASSETS.fetch without an assets bundle: ${unguardedAssetsFetchFindings.join("; ")}`,
+
+    if (hasAssets) {
+      const assetsManifestPath = resolveContainedArtifactFile(
+        sourceDirReal,
+        sourceDir,
+        [["artifacts", "assets-manifest.json"]],
       );
-    }
-  }
-  if (hasAssets && existsSync(join(artifactsDir, "assets-manifest.json"))) {
-    const assetsManifest = JSON.parse(
-      await readFile(join(artifactsDir, "assets-manifest.json"), "utf8"),
-    ) as { files?: Array<{ path?: string }> };
-    const assetPaths = (assetsManifest.files ?? [])
-      .map((f) => f.path)
-      .filter((p): p is string => typeof p === "string");
-    const indexPath = [
-      join(artifactsDir, "assets", "index.html"),
-      join(artifactsDir, "index.html"),
-    ].find((p) => existsSync(p));
-    if (indexPath) {
-      const indexHtml = await readFile(indexPath, "utf8");
-      const htmlAudit = detectMissingExtensionlessHtmlRoutes(
-        assetPaths,
-        indexHtml,
-      );
-      cleanHtmlRoutesAutoHandled.push(...htmlAudit.brokenCleanRoutes);
+      if (assetsManifestPath) {
+        const assetsManifest = JSON.parse(
+          await readFile(assetsManifestPath, "utf8"),
+        ) as { files?: Array<{ path?: string }> };
+        const assetPaths = (assetsManifest.files ?? [])
+          .map((f) => f.path)
+          .filter((p): p is string => typeof p === "string");
+        const indexPath = resolveContainedArtifactFile(
+          sourceDirReal,
+          sourceDir,
+          [
+            ["artifacts", "assets", "index.html"],
+            ["artifacts", "index.html"],
+          ],
+        );
+        if (indexPath) {
+          const indexHtml = await readFile(indexPath, "utf8");
+          const htmlAudit = detectMissingExtensionlessHtmlRoutes(
+            assetPaths,
+            indexHtml,
+          );
+          cleanHtmlRoutesAutoHandled.push(...htmlAudit.brokenCleanRoutes);
+        }
+      }
     }
   }
 
@@ -681,12 +981,35 @@ export async function migrateEdgeV1Module(
   };
 
   const dryRun = options.dryRun === true;
-  if (!dryRun && outputDir) {
+  if (!dryRun && outputDir && canonicalOutputDir) {
     await mkdir(outputDir, { recursive: true });
+    if (
+      lstatSync(outputDir).isSymbolicLink() ||
+      realpathSync(outputDir) !== canonicalOutputDir
+    ) {
+      throw new Error(
+        `Refusing to write to output directory whose canonical path changed: ${outputDir}`,
+      );
+    }
+    const mainPath = assertSafeOutputFile(
+      canonicalOutputDir,
+      outputDir,
+      "main.tf",
+    );
+    const variablesPath = assertSafeOutputFile(
+      canonicalOutputDir,
+      outputDir,
+      "variables.tf",
+    );
+    const outputsPath = assertSafeOutputFile(
+      canonicalOutputDir,
+      outputDir,
+      "outputs.tf",
+    );
     await Promise.all([
-      writeFile(join(outputDir, "main.tf"), files.mainTf, "utf8"),
-      writeFile(join(outputDir, "variables.tf"), files.variablesTf, "utf8"),
-      writeFile(join(outputDir, "outputs.tf"), files.outputsTf, "utf8"),
+      writeFile(mainPath, files.mainTf, "utf8"),
+      writeFile(variablesPath, files.variablesTf, "utf8"),
+      writeFile(outputsPath, files.outputsTf, "utf8"),
     ]);
   }
 

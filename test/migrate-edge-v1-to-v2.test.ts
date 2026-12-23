@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -433,5 +440,201 @@ variable "worker_manifest_sha256" { default = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       dryRun: true,
       json: true,
     });
+  });
+
+  test("rejects manifest path traversal, symlink escapes, and symlinked output targets (fail closed)", async () => {
+    const baseMain = `
+resource "edge_module_worker" "app" { name = "app" }
+resource "edge_worker_bundle" "app" { name = "b", spec = { artifact = {} } }
+resource "edge_worker_version" "app" {
+  name = "v"
+  spec = {
+    worker   = { resource_uid = edge_module_worker.app.id }
+    bundle   = { resource_uid = edge_worker_bundle.app.id }
+    handlers = ["fetch"]
+  }
+}
+`;
+    const baseVars = `
+variable "worker_manifest_url" { default = "https://cdn.takosumi.com/a/worker-manifest.json" }
+variable "worker_manifest_sha256" { default = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+`;
+
+    // 1. Path traversal (`..`) inside worker-manifest.json files[].path
+    const traversalDir = await makeTempTree({
+      "v1/main.tf": baseMain,
+      "v1/variables.tf": baseVars,
+      "v1/artifacts/worker-manifest.json": JSON.stringify({
+        entrypoint: "index.js",
+        files: [{ path: "../../outside.js" }],
+      }),
+      "outside.js":
+        "export default { fetch() { return new Response('ok'); } };",
+    });
+    await expect(
+      migrateEdgeV1Module({
+        sourceDir: join(traversalDir, "v1"),
+        dryRun: true,
+      }),
+    ).rejects.toThrow("Unsafe path segment");
+
+    // 2. Symlinked worker-manifest.json / index.html / worker JS inside artifacts/
+    const symlinkArtifactDir = await makeTempTree({
+      "v1/main.tf": baseMain,
+      "v1/variables.tf": baseVars,
+      "v1/artifacts/worker-manifest.json": JSON.stringify({
+        entrypoint: "index.js",
+        files: [{ path: "index.js" }],
+      }),
+      "outside.js":
+        "export default { fetch() { return new Response('ok'); } };",
+    });
+    await symlink(
+      join(symlinkArtifactDir, "outside.js"),
+      join(symlinkArtifactDir, "v1", "artifacts", "index.js"),
+    );
+    await expect(
+      migrateEdgeV1Module({
+        sourceDir: join(symlinkArtifactDir, "v1"),
+        dryRun: true,
+      }),
+    ).rejects.toThrow("Refusing unsafe artifact path");
+
+    // 3. Symlinked outputDir pointing back at sourceDir
+    const symlinkOutDir = await makeTempTree({
+      "v1/main.tf": baseMain,
+      "v1/variables.tf": baseVars,
+    });
+    await symlink(join(symlinkOutDir, "v1"), join(symlinkOutDir, "v2-link"));
+    await expect(
+      migrateEdgeV1Module({
+        sourceDir: join(symlinkOutDir, "v1"),
+        outputDir: join(symlinkOutDir, "v2-link"),
+      }),
+    ).rejects.toThrow("Refusing to write to symlinked output directory");
+
+    // 4. Symlinked pre-existing output file (main.tf -> outside)
+    const symlinkFileOutDir = await makeTempTree({
+      "v1/main.tf": baseMain,
+      "v1/variables.tf": baseVars,
+      "outside.tf": "# do not overwrite\n",
+      "v2/.keep": "",
+    });
+    await symlink(
+      join(symlinkFileOutDir, "outside.tf"),
+      join(symlinkFileOutDir, "v2", "main.tf"),
+    );
+    await expect(
+      migrateEdgeV1Module({
+        sourceDir: join(symlinkFileOutDir, "v1"),
+        outputDir: join(symlinkFileOutDir, "v2"),
+      }),
+    ).rejects.toThrow("Refusing to overwrite symlink");
+  });
+
+  test("fails closed on unresolvable merge() arguments, data blocks, and unsupported spec keys/handlers", async () => {
+    const varsTf = `
+variable "worker_manifest_url" { default = "https://cdn.takosumi.com/a/worker-manifest.json" }
+variable "worker_manifest_sha256" { default = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+`;
+
+    // 1. Unresolvable merge() argument in edge_worker_version.spec
+    const unresolvableMergeDir = await makeTempTree({
+      "v1/main.tf": `
+resource "edge_module_worker" "app" { name = "app" }
+resource "edge_worker_bundle" "app" { name = "b", spec = { artifact = {} } }
+resource "edge_worker_version" "app" {
+  name = "v"
+  spec = merge(
+    { worker = { resource_uid = edge_module_worker.app.id }, bundle = { resource_uid = edge_worker_bundle.app.id } },
+    var.extra_spec_overrides,
+  )
+}
+`,
+      "v1/variables.tf": varsTf,
+    });
+    await expect(
+      migrateEdgeV1Module({
+        sourceDir: join(unresolvableMergeDir, "v1"),
+        dryRun: true,
+      }),
+    ).rejects.toThrow("Unable to strictly parse edge_worker_version.spec");
+
+    // 2. Top-level data block
+    const dataBlockDir = await makeTempTree({
+      "v1/main.tf": `
+data "http" "manifest" { url = "https://example.com/m.json" }
+resource "edge_module_worker" "app" { name = "app" }
+resource "edge_worker_bundle" "app" { name = "b", spec = { artifact = {} } }
+resource "edge_worker_version" "app" {
+  name = "v"
+  spec = {
+    worker   = { resource_uid = edge_module_worker.app.id }
+    bundle   = { resource_uid = edge_worker_bundle.app.id }
+    handlers = ["fetch"]
+  }
+}
+`,
+      "v1/variables.tf": varsTf,
+    });
+    await expect(
+      migrateEdgeV1Module({
+        sourceDir: join(dataBlockDir, "v1"),
+        dryRun: true,
+      }),
+    ).rejects.toThrow('Unsupported data source block "data.http.manifest"');
+
+    // 3. Closed allowlist catches actor_bindings / service_bindings / compatibility_flags
+    for (const key of [
+      "actor_bindings",
+      "durable_object_bindings",
+      "service_bindings",
+      "compatibility_flags",
+    ]) {
+      const dir = await makeTempTree({
+        "v1/main.tf": `
+resource "edge_module_worker" "app" { name = "app" }
+resource "edge_worker_bundle" "app" { name = "b", spec = { artifact = {} } }
+resource "edge_worker_version" "app" {
+  name = "v"
+  spec = {
+    worker   = { resource_uid = edge_module_worker.app.id }
+    bundle   = { resource_uid = edge_worker_bundle.app.id }
+    handlers = ["fetch"]
+    ${key}   = []
+  }
+}
+`,
+        "v1/variables.tf": varsTf,
+      });
+      await expect(
+        migrateEdgeV1Module({ sourceDir: join(dir, "v1"), dryRun: true }),
+      ).rejects.toThrow(`Unsupported edge_worker_version.spec.${key}`);
+    }
+
+    // 4. Rejects non-fetch handlers (e.g. scheduled / queue)
+    const scheduledDir = await makeTempTree({
+      "v1/main.tf": `
+resource "edge_module_worker" "app" { name = "app" }
+resource "edge_worker_bundle" "app" { name = "b", spec = { artifact = {} } }
+resource "edge_worker_version" "app" {
+  name = "v"
+  spec = {
+    worker   = { resource_uid = edge_module_worker.app.id }
+    bundle   = { resource_uid = edge_worker_bundle.app.id }
+    handlers = ["fetch", "scheduled"]
+  }
+}
+`,
+      "v1/variables.tf": varsTf,
+    });
+    await expect(
+      migrateEdgeV1Module({
+        sourceDir: join(scheduledDir, "v1"),
+        dryRun: true,
+      }),
+    ).rejects.toThrow(
+      'Unsupported edge_worker_version.spec.handlers entry "scheduled"',
+    );
   });
 });
