@@ -23,9 +23,9 @@ variable "greeting" {
 }
 
 variable "worker_manifest_url" {
-  description = "Public HTTPS URL of the immutable WorkerBundle/1.0.0 JSON manifest (direct HTTP 200, zero redirects, identity encoding)."
+  description = "Public HTTPS URL of the immutable Worker/2.0.0 code JSON manifest (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
-  default     = "https://store.takosumi.com/artifacts/edge-starter/v1.0.0/worker-manifest.json"
+  default     = "https://store.takosumi.com/artifacts/edge-starter/v2.0.0/worker-manifest.json"
   nullable    = false
 
   validation {
@@ -40,9 +40,9 @@ variable "worker_manifest_url" {
 }
 
 variable "worker_manifest_sha256" {
-  description = "Lowercase 64-hex SHA-256 digest of the WorkerBundle/1.0.0 JSON manifest bytes."
+  description = "Lowercase 64-hex SHA-256 digest of the Worker/2.0.0 code JSON manifest bytes."
   type        = string
-  default     = "4d09021d454e52e3d232074fc57364d17b1c3b556c80a6c3c4b948f255613302"
+  default     = "8574cf7a5698d69308eea41c3d6e7377d990bb4eb58e40950dffb4e2d1c6ea09"
   nullable    = false
 
   validation {

@@ -1377,7 +1377,7 @@ function readBalancedBlock(
   throw new Error("unbalanced HCL block");
 }
 
-type HclBlockItem =
+export type HclBlockItem =
   | {
       readonly kind: "block";
       readonly type: string;
@@ -1392,7 +1392,7 @@ type HclBlockItem =
 
 const IDENT_STICKY = /[A-Za-z_][A-Za-z0-9_-]*/uy;
 
-function parseHclStringLiteral(expr: string | undefined): string | null {
+export function parseHclStringLiteral(expr: string | undefined): string | null {
   if (!expr) return null;
   const trimmed = expr.trim();
   if (
@@ -1445,7 +1445,7 @@ function parseHclStringLiteral(expr: string | undefined): string | null {
  * Parses direct child blocks and top-level attribute assignments inside an
  * already-comment-stripped HCL file or block body in linear time.
  */
-function scanHclBlockItems(cleanSource: string): HclBlockItem[] {
+export function scanHclBlockItems(cleanSource: string): HclBlockItem[] {
   const items: HclBlockItem[] = [];
   let i = 0;
 
@@ -1700,21 +1700,190 @@ export function parseHclObjectAttributes(
   return attrs;
 }
 
-function resolveHclObjectExpr(
+function splitTopLevelHclArgs(inner: string): string[] {
+  const args: string[] = [];
+  const stack: HclLexState[] = [{ kind: "code" }];
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  let start = 0;
+  let i = 0;
+
+  while (i < inner.length) {
+    const stepped = stepHclLexStack(inner, i, stack);
+    if (stepped !== null) {
+      i = stepped;
+      continue;
+    }
+    const ch = inner[i]!;
+    if (ch === "{") brace += 1;
+    else if (ch === "}") brace = Math.max(0, brace - 1);
+    else if (ch === "(") paren += 1;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+    else if (ch === "," && brace === 0 && paren === 0 && bracket === 0) {
+      const part = inner.slice(start, i).trim();
+      if (part) args.push(part);
+      start = i + 1;
+    }
+    i += 1;
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) args.push(tail);
+  return args;
+}
+
+function splitTopLevelHclTernary(
+  expr: string,
+): { readonly thenExpr: string; readonly elseExpr: string } | null {
+  const stack: HclLexState[] = [{ kind: "code" }];
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  let questionIndex = -1;
+  let nestedQuestions = 0;
+  let i = 0;
+
+  while (i < expr.length) {
+    const stepped = stepHclLexStack(expr, i, stack);
+    if (stepped !== null) {
+      i = stepped;
+      continue;
+    }
+    const ch = expr[i]!;
+    if (ch === "{") brace += 1;
+    else if (ch === "}") brace = Math.max(0, brace - 1);
+    else if (ch === "(") paren += 1;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+    else if (brace === 0 && paren === 0 && bracket === 0) {
+      if (ch === "?") {
+        if (questionIndex === -1) questionIndex = i;
+        else nestedQuestions += 1;
+      } else if (ch === ":" && questionIndex !== -1) {
+        if (nestedQuestions === 0) {
+          const thenExpr = expr.slice(questionIndex + 1, i).trim();
+          const elseExpr = expr.slice(i + 1).trim();
+          if (thenExpr && elseExpr) return { thenExpr, elseExpr };
+          return null;
+        }
+        nestedQuestions -= 1;
+      }
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function unwrapOuterParens(expr: string): string {
+  let current = expr.trim();
+  while (current.startsWith("(") && current.endsWith(")")) {
+    const stack: HclLexState[] = [{ kind: "code" }];
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < current.length; i += 1) {
+      const stepped = stepHclLexStack(current, i, stack);
+      if (stepped !== null) {
+        i = stepped - 1;
+        continue;
+      }
+      const ch = current[i]!;
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0 && i < current.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+function readBalancedParenCall(expr: string, fnName: string): string | null {
+  const prefixMatch = new RegExp(`^${fnName}\\s*\\(`, "u").exec(expr);
+  if (!prefixMatch) return null;
+  const openIndex = prefixMatch[0].length - 1;
+  const stack: HclLexState[] = [{ kind: "code" }];
+  let depth = 0;
+  for (let i = openIndex; i < expr.length; i += 1) {
+    const stepped = stepHclLexStack(expr, i, stack);
+    if (stepped !== null) {
+      i = stepped - 1;
+      continue;
+    }
+    const ch = expr[i]!;
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        if (i !== expr.length - 1) return null;
+        return expr.slice(openIndex + 1, i);
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveHclObjectExpr(
   expr: string | undefined,
   locals: ReadonlyMap<string, string>,
   visited = new Set<string>(),
 ): Map<string, string> | null {
   if (!expr) return null;
-  const trimmed = expr.trim();
-  const localMatch = /^local\.([A-Za-z_][A-Za-z0-9_-]*)$/u.exec(trimmed);
+  const clean = unwrapOuterParens(stripHclComments(expr).trim());
+  if (!clean) return null;
+
+  const localMatch = /^local\.([A-Za-z_][A-Za-z0-9_-]*)$/u.exec(clean);
   if (localMatch) {
     const name = localMatch[1]!;
     if (visited.has(name)) return null;
-    visited.add(name);
-    return resolveHclObjectExpr(locals.get(name), locals, visited);
+    const nextVisited = new Set(visited);
+    nextVisited.add(name);
+    return resolveHclObjectExpr(locals.get(name), locals, nextVisited);
   }
-  return parseHclObjectAttributes(trimmed);
+
+  const mergeInner = readBalancedParenCall(clean, "merge");
+  if (mergeInner !== null) {
+    const args = splitTopLevelHclArgs(mergeInner);
+    const merged = new Map<string, string>();
+    let resolvedAny = false;
+    for (const arg of args) {
+      const part = resolveHclObjectExpr(arg, locals, visited);
+      if (!part) continue;
+      resolvedAny = true;
+      for (const [k, v] of part) {
+        merged.set(k, v);
+      }
+    }
+    return resolvedAny ? merged : null;
+  }
+
+  const ternary = splitTopLevelHclTernary(clean);
+  if (ternary) {
+    const thenAttrs = resolveHclObjectExpr(ternary.thenExpr, locals, visited);
+    const elseAttrs = resolveHclObjectExpr(ternary.elseExpr, locals, visited);
+    if (!thenAttrs && !elseAttrs) return null;
+    const combined = new Map<string, string>();
+    if (elseAttrs) {
+      for (const [k, v] of elseAttrs) combined.set(k, v);
+    }
+    if (thenAttrs) {
+      for (const [k, v] of thenAttrs) {
+        if (v !== "null" || !combined.has(k)) {
+          combined.set(k, v);
+        }
+      }
+    }
+    return combined;
+  }
+
+  return parseHclObjectAttributes(clean);
 }
 
 /**

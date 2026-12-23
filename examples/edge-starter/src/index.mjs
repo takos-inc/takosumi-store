@@ -144,7 +144,7 @@ function renderHtml({ greeting, appUrl, visits }) {
   </head>
   <body>
     <main>
-      <span class="pill">takos-inc/edge 1.0.0 · Starter App</span>
+      <span class="pill">takos-inc/edge 2.0.0 · Starter App</span>
       <h1>${safeGreeting}</h1>
       <p>
         This portable Edge Worker runs on Takoserver with a persistent

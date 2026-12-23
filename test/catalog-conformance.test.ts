@@ -34,6 +34,7 @@ import {
   isEdgeV2Version,
   maxManifestFilesForEdgeVersion,
   parseHclObjectAttributes,
+  resolveHclObjectExpr,
   validateGitRef,
   validateManifestMediaType,
   validatePublicHttpsArtifactUrl,
@@ -3093,5 +3094,122 @@ variable "assets_manifest_sha256" { default = "${assetsManifestSha}" }
     expect(v2BadModType.violations.map((v) => v.code)).toContain(
       "artifact_file_invalid_module_type",
     );
+  });
+
+  test("Edge 2.0.0: resolveHclObjectExpr resolves spec = merge(...), locals, parens, and ternaries", async () => {
+    const locals = new Map<string, string>([
+      [
+        "base_spec",
+        `{
+          compatibility_date = "2026-04-01"
+          assets = local.assets_cfg
+        }`,
+      ],
+      [
+        "assets_cfg",
+        `merge(
+          {
+            manifest           = { url = var.assets_manifest_url, sha256 = var.assets_manifest_sha256 }
+            html_handling      = "none"
+            not_found_handling = "single-page-application"
+          },
+          { binding = "ASSETS", run_worker_first = true }
+        )`,
+      ],
+    ]);
+
+    const merged = resolveHclObjectExpr(
+      `(merge(local.base_spec, var.enable_code ? { code = { manifest = { url = var.worker_manifest_url, sha256 = var.worker_manifest_sha256 } } } : {}))`,
+      locals,
+    );
+    expect(merged).not.toBeNull();
+    expect(merged?.get("compatibility_date")).toBe('"2026-04-01"');
+    expect(merged?.has("code")).toBe(true);
+    expect(merged?.has("assets")).toBe(true);
+
+    const resolvedAssets = resolveHclObjectExpr(merged?.get("assets"), locals);
+    expect(resolvedAssets?.get("binding")).toBe('"ASSETS"');
+    expect(resolvedAssets?.get("html_handling")).toBe('"none"');
+    expect(resolvedAssets?.get("not_found_handling")).toBe(
+      '"single-page-application"',
+    );
+
+    const dir = await mkdtemp(join(tmpdir(), "merge-spec-"));
+    try {
+      const modDir = join(dir, "deploy", "takoform-edge-v2");
+      await mkdir(modDir, { recursive: true });
+      await writeFile(
+        join(modDir, ".terraform.lock.hcl"),
+        `provider "registry.opentofu.org/takos-inc/edge" {\n  version = "2.0.0"\n}\n`,
+      );
+      await writeFile(
+        join(modDir, "variables.tf"),
+        `
+variable "worker_manifest_url" {
+  default = "https://cdn.takosumi.com/merge/worker-manifest.json"
+}
+variable "worker_manifest_sha256" {
+  default = "1111111111111111111111111111111111111111111111111111111111111111"
+}
+variable "assets_manifest_url" {
+  default = "https://cdn.takosumi.com/merge/assets-manifest.json"
+}
+variable "assets_manifest_sha256" {
+  default = "2222222222222222222222222222222222222222222222222222222222222222"
+}
+`,
+      );
+      await writeFile(
+        join(modDir, "main.tf"),
+        `
+terraform {
+  required_providers {
+    edge = {
+      source  = "registry.opentofu.org/takos-inc/edge"
+      version = "~> 2.0"
+    }
+  }
+}
+
+locals {
+  base_spec = {
+    compatibility_date = "2026-04-01"
+    assets = {
+      manifest           = { url = var.assets_manifest_url, sha256 = var.assets_manifest_sha256 }
+      binding            = "ASSETS"
+      run_worker_first   = true
+      html_handling      = "auto-trailing-slash"
+      not_found_handling = "single-page-application"
+    }
+  }
+}
+
+resource "edge_worker" "app" {
+  name = "merged-app"
+  spec = merge(local.base_spec, {
+    code = {
+      manifest = { url = var.worker_manifest_url, sha256 = var.worker_manifest_sha256 }
+    }
+  })
+}
+`,
+      );
+
+      const audit = await auditModuleDirectory(dir, "deploy/takoform-edge-v2", {
+        expectedEdgeProviderVersion: "2.0.0",
+        allowedForms: SUPPORTED_EDGE_FORMS_BY_VERSION["2.0.0"],
+      });
+      expect(audit.violations).toEqual([]);
+      expect(audit.isStaticOnly).toBe(false);
+      expect(audit.hasDeclaredAssetsBinding).toBe(true);
+      expect(audit.htmlHandling).toBe("auto-trailing-slash");
+      expect(audit.notFoundHandling).toBe("single-page-application");
+      expect(audit.artifactPins.map((p) => p.kind).sort()).toEqual([
+        "assets",
+        "worker",
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
