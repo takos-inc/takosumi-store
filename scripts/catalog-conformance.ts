@@ -57,7 +57,7 @@ export const DEFAULT_LISTING_CONCURRENCY = 4;
 export const DEFAULT_ARTIFACT_CONCURRENCY = 10;
 export const DEFAULT_ARTIFACT_MAX_RETRIES = 2;
 export const DEFAULT_ARTIFACT_RETRY_DELAY_MS = 250;
-export const DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION = "1.0.1";
+export const DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION = "2.0.0";
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
 export const MAX_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_AGGREGATE_MANIFEST_BYTES = 128 * 1024 * 1024;
@@ -146,8 +146,8 @@ export const SUPPORTED_EDGE_2_0_0_FORMS: ReadonlySet<string> = new Set(
 export const SUPPORTED_EDGE_FORMS_BY_VERSION: Readonly<
   Record<string, ReadonlySet<string>>
 > = Object.freeze({
-  [DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION]: SUPPORTED_EDGE_1_0_1_FORMS,
-  "2.0.0": SUPPORTED_EDGE_2_0_0_FORMS,
+  "1.0.1": SUPPORTED_EDGE_1_0_1_FORMS,
+  [DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION]: SUPPORTED_EDGE_2_0_0_FORMS,
 });
 
 export function isEdgeV2Version(version: string | null | undefined): boolean {
@@ -3358,7 +3358,7 @@ export function auditModuleDirectory(
       ? options.allowedForms.size > 0 &&
         [...options.allowedForms].every((form) => form.endsWith("/2.0.0"))
         ? "2.0.0"
-        : DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION
+        : "1.0.1"
       : edgeProviderVersion);
   const isEdgeV2 = isEdgeV2Version(targetEdgeVersion);
   const resourceToForm = edgeResourceToFormMap(targetEdgeVersion);

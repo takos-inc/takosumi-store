@@ -25,7 +25,7 @@ variable "greeting" {
 variable "worker_manifest_url" {
   description = "Public HTTPS URL of the immutable Worker/2.0.0 code JSON manifest (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
-  default     = "https://store.takosumi.com/artifacts/edge-starter/v2.0.0/worker-manifest.json"
+  default     = "https://raw.githubusercontent.com/takos-inc/takosumi-store/main/web/public/artifacts/edge-starter/v2.0.0/worker-manifest.json"
   nullable    = false
 
   validation {
@@ -42,7 +42,7 @@ variable "worker_manifest_url" {
 variable "worker_manifest_sha256" {
   description = "Lowercase 64-hex SHA-256 digest of the Worker/2.0.0 code JSON manifest bytes."
   type        = string
-  default     = "8574cf7a5698d69308eea41c3d6e7377d990bb4eb58e40950dffb4e2d1c6ea09"
+  default     = "83eff16c7ff248d65d5eb28a64232163277b2477d1e47e8eab6ec2effcb88f1f"
   nullable    = false
 
   validation {

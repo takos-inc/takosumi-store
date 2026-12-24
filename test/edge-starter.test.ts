@@ -116,9 +116,7 @@ describe("Edge 2.0.0 Starter App", () => {
       allowedForms: SUPPORTED_EDGE_FORMS_BY_VERSION["2.0.0"],
     });
     expect(audit.declaredForms).toEqual(["KVNamespace/2.0.0", "Worker/2.0.0"]);
-    expect(
-      audit.violations.filter((v) => v.code !== "missing_terraform_lockfile"),
-    ).toEqual([]);
+    expect(audit.violations).toEqual([]);
 
     const manifest = JSON.parse(
       await readFile(resolve(root, ".well-known/takosumi.json"), "utf8"),

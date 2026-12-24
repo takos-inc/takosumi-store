@@ -96,7 +96,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "yurucommu",
     git: "https://github.com/takos-inc/yurucommu.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -117,7 +117,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "excalidraw",
     git: "https://github.com/takos-inc/excalidraw.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -138,7 +138,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "omni-tools",
     git: "https://github.com/takos-inc/omni-tools.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -159,7 +159,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "homer",
     git: "https://github.com/takos-inc/homer.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -180,7 +180,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "mermaid-live-editor",
     git: "https://github.com/takos-inc/mermaid-live-editor.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -201,7 +201,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "piskel",
     git: "https://github.com/takos-inc/piskel.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -222,7 +222,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "minipaint",
     git: "https://github.com/takos-inc/miniPaint.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -243,7 +243,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "sqlime",
     git: "https://github.com/takos-inc/sqlime.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -264,7 +264,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "dashy",
     git: "https://github.com/takos-inc/dashy.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -285,7 +285,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "json-crack",
     git: "https://github.com/takos-inc/jsoncrack.com.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -306,7 +306,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "keeweb",
     git: "https://github.com/takos-inc/keeweb.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -327,7 +327,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "yurumeet",
     git: "https://github.com/takos-inc/yurumeet.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -348,7 +348,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos",
     git: "https://github.com/takos-inc/takos.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -369,7 +369,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-office",
     git: "https://github.com/takos-inc/takos-office.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -390,7 +390,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-storage",
     git: "https://github.com/takos-inc/takos-storage.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "storage",
@@ -411,7 +411,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "vyline",
     git: "https://github.com/takos-inc/vyline.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -432,7 +432,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "cyberchef",
     git: "https://github.com/takos-inc/cyberchef.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -453,7 +453,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "swagger-editor",
     git: "https://github.com/takos-inc/swagger-editor.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -474,7 +474,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "pdfjs",
     git: "https://github.com/takos-inc/pdfjs.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -495,7 +495,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "regex-vis",
     git: "https://github.com/takos-inc/regex-vis.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -516,7 +516,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "netron",
     git: "https://github.com/takos-inc/netron.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -537,7 +537,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "svgomg",
     git: "https://github.com/takos-inc/svgomg.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -558,7 +558,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "vega-editor",
     git: "https://github.com/takos-inc/vega-editor.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -579,7 +579,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "super-productivity",
     git: "https://github.com/takos-inc/super-productivity.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -600,7 +600,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "tiddlywiki",
     git: "https://github.com/takos-inc/tiddlywiki.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -621,7 +621,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "beepbox",
     git: "https://github.com/takos-inc/beepbox.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -642,7 +642,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-notes",
     git: "https://github.com/takos-inc/takos-notes.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -663,7 +663,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-links",
     git: "https://github.com/takos-inc/takos-links.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -684,7 +684,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-drop",
     git: "https://github.com/takos-inc/takos-drop.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -705,7 +705,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-tasks",
     git: "https://github.com/takos-inc/takos-tasks.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -726,7 +726,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-forms",
     git: "https://github.com/takos-inc/takos-forms.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -747,7 +747,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-rss",
     git: "https://github.com/takos-inc/takos-rss.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -768,7 +768,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-analytics",
     git: "https://github.com/takos-inc/takos-analytics.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -789,7 +789,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "scalar-api",
     git: "https://github.com/takos-inc/scalar-api.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -810,7 +810,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "graphiql",
     git: "https://github.com/takos-inc/graphiql.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -831,7 +831,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "diff-studio",
     git: "https://github.com/takos-inc/diff-studio.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -852,7 +852,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "nomnoml",
     git: "https://github.com/takos-inc/nomnoml.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -873,7 +873,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "reveal-studio",
     git: "https://github.com/takos-inc/reveal-studio.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -894,7 +894,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "markmap",
     git: "https://github.com/takos-inc/markmap.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -915,7 +915,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "css-grid-studio",
     git: "https://github.com/takos-inc/css-grid-studio.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -936,7 +936,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "gltf-viewer",
     git: "https://github.com/takos-inc/gltf-viewer.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -957,7 +957,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "font-inspector",
     git: "https://github.com/takos-inc/font-inspector.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -978,7 +978,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "oklch-studio",
     git: "https://github.com/takos-inc/oklch-studio.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -1006,7 +1006,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-git",
     git: "https://github.com/takos-inc/takos-git.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "visible",
     display: {
       kind: "storage",
@@ -1027,7 +1027,7 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     scope: "tako",
     slug: "takos-computer",
     git: "https://github.com/takos-inc/takos-computer.git",
-    path: "deploy/takoform-edge-v1",
+    path: "deploy/takoform-edge-v2",
     availability: "in_development",
     display: {
       kind: "worker",

@@ -25,7 +25,7 @@ export const EDGE_STARTER_PUBLIC_DIR = join(
   "edge-starter",
   EDGE_STARTER_VERSION,
 );
-export const EDGE_STARTER_DEFAULT_BASE_URL = `https://store.takosumi.com/artifacts/edge-starter/${EDGE_STARTER_VERSION}/`;
+export const EDGE_STARTER_DEFAULT_BASE_URL = `https://raw.githubusercontent.com/takos-inc/takosumi-store/main/web/public/artifacts/edge-starter/${EDGE_STARTER_VERSION}/`;
 export const EDGE_STARTER_FORM_URL =
   "https://edge.forms.takoform.com/forms/Worker/2.0.0/";
 

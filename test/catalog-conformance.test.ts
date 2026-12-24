@@ -1714,7 +1714,7 @@ resource "edge_container" "runner" {
       json: false,
       includeInDevelopment: false,
       concurrency: 4,
-      edgeVersion: "1.0.1",
+      edgeVersion: "2.0.0",
     });
     expect(
       parseArgs([
@@ -2285,8 +2285,8 @@ provider "registry.opentofu.org/takos-inc/edge" {
 }
 `;
 
-  test("registers all 11 Edge 2.0.0 Forms while preserving 1.0.1 as default", () => {
-    expect(DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION).toBe("1.0.1");
+  test("registers all 11 Edge 2.0.0 Forms with 2.0.0 as default while preserving 1.0.1", () => {
+    expect(DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION).toBe("2.0.0");
     expect(Object.keys(SUPPORTED_EDGE_FORMS_BY_VERSION).sort()).toEqual([
       "1.0.1",
       "2.0.0",
