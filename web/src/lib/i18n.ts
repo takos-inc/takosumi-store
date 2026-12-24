@@ -10,8 +10,8 @@ type Dict = Record<Locale, string>;
 const S = {
   appName: { ja: "Takosumi Store", en: "Takosumi Store" },
   storeSubtitle: {
-    ja: "すぐ追加できるアプリを探す、分散型のアプリストア。",
-    en: "Browse installable apps across decentralized stores.",
+    ja: "複数のストアからアプリを探し、Takosumi で導入条件を確認できます。",
+    en: "Discover apps across stores and check compatibility in Takosumi.",
   },
   skipToContent: { ja: "本文へスキップ", en: "Skip to content" },
   primaryNav: { ja: "主なメニュー", en: "Primary navigation" },
@@ -73,10 +73,34 @@ const S = {
   },
   // install
   install: { ja: "追加", en: "Add" },
-  openInTakos: { ja: "追加画面で開く", en: "Open add flow" },
+  openInTakos: {
+    ja: "{host} で導入条件を確認",
+    en: "Check compatibility at {host}",
+  },
+  savedTarget: { ja: "保存済みの導入先", en: "Saved destination" },
+  copySavedLink: {
+    ja: "保存先のリンクをコピー",
+    en: "Copy saved destination link",
+  },
+  onceHint: {
+    ja: "どちらを開いても保存先は変わりません。アプリの追加は移動先で確認できます。",
+    en: "Opening either dashboard keeps your saved destination. Review the app before adding it there.",
+  },
   openInTakosumi: {
-    ja: "Takosumi（app.takosumi.com）で開く",
-    en: "Open in Takosumi (app.takosumi.com)",
+    ja: "Takosumi（app.takosumi.com）で導入条件を確認",
+    en: "Check compatibility in Takosumi (app.takosumi.com)",
+  },
+  openInStaging: {
+    ja: "Takosumi ステージングで導入条件を確認",
+    en: "Check compatibility in Takosumi staging",
+  },
+  edgeModuleHint: {
+    ja: "掲載中の設定は Takoform Edge 用です。対応する接続がない場合は、Takosumi で接続を追加するか、リポジトリ内の別の設定を確認してください。",
+    en: "The listed configuration targets Takoform Edge. If you have no compatible connection, add one in Takosumi or check the repository for another configuration.",
+  },
+  compatibilityHint: {
+    ja: "このストアでは接続先の対応状況は未確認です。Takosumi でアプリのバージョンと利用できる接続を確認してください。",
+    en: "This store has not verified your environment. Check the app version and available connections in Takosumi.",
   },
   installHint: {
     ja: "Git URL を追加画面へ渡します。設定と実行は Takosumi 側で確認します。",

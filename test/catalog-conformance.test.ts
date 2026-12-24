@@ -9,14 +9,32 @@ import {
   checkListingConformance,
   defaultCheckoutSource,
   defaultResolveGitRefs,
+  detectMissingExtensionlessHtmlRoutes,
+  detectUnguardedAssetsFetch,
+  extractEdgeProviderVersion,
   extractHclExecutableCode,
   extractLifecycleBlocks,
   fetchVisibleListingsFromStore,
+  mapBounded,
   parseHclAssignments,
+  parseLockfileProviders,
   parseLsRemoteOutput,
   parseSafeModulePath,
   selectTargetGitRef,
   stripHclComments,
+  DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION,
+  EDGE_RESOURCE_TO_FORM,
+  EDGE_V2_RESOURCE_TO_FORM,
+  MAX_EDGE_V2_MANIFEST_FILES,
+  MAX_MANIFEST_FILES,
+  SUPPORTED_EDGE_1_0_1_FORMS,
+  SUPPORTED_EDGE_2_0_0_FORMS,
+  SUPPORTED_EDGE_FORMS_BY_VERSION,
+  edgeResourceToFormMap,
+  isEdgeV2Version,
+  maxManifestFilesForEdgeVersion,
+  parseHclObjectAttributes,
+  resolveHclObjectExpr,
   validateGitRef,
   validateManifestMediaType,
   validatePublicHttpsArtifactUrl,
@@ -25,6 +43,8 @@ import {
   verifyArtifactManifests,
   type GitRemoteRef,
 } from "../scripts/catalog-conformance.ts";
+import { parseArgs } from "../scripts/check-catalog-conformance.ts";
+import { OFFICIAL_SOURCES } from "../scripts/load-official-listings.ts";
 
 function sha256(content: string | Uint8Array): string {
   return createHash("sha256").update(content).digest("hex");
@@ -1390,5 +1410,1806 @@ variable "assets_manifest_url" {
     expect(noRetryRedirect.violations.map((v) => v.code)).toEqual([
       "artifact_manifest_unreachable",
     ]);
+  });
+});
+
+describe("catalog conformance — 45-app Edge 1.0.1 provider, Form inventory, child modules, and runtime guards", () => {
+  test("parses takos-inc/edge version from .terraform.lock.hcl and enforces expectedEdgeProviderVersion", () =>
+    withTempRepo(async (repoDir) => {
+      const modDir = join(repoDir, "deploy/takoform-edge-v1");
+      await mkdir(modDir, { recursive: true });
+      await writeFile(join(modDir, "main.tf"), VALID_EDGE_MAIN_TF);
+      await writeFile(
+        join(modDir, "variables.tf"),
+        makeVariablesTf(
+          "https://cdn.takosumi.com/w/worker-manifest.json",
+          "a".repeat(64),
+          "https://cdn.takosumi.com/w/schema-manifest.json",
+          "b".repeat(64),
+        ),
+      );
+      const lock101 = `
+provider "registry.opentofu.org/hashicorp/random" {
+  version = "3.9.0"
+}
+provider "registry.opentofu.org/takos-inc/edge" {
+  version     = "1.0.1"
+  constraints = "~> 1.0"
+}
+`;
+      await writeFile(join(modDir, ".terraform.lock.hcl"), lock101);
+      const providers = parseLockfileProviders(lock101);
+      expect(providers.get("registry.opentofu.org/takos-inc/edge")).toBe(
+        "1.0.1",
+      );
+      expect(extractEdgeProviderVersion(lock101)).toBe("1.0.1");
+
+      const okAudit = auditModuleDirectory(repoDir, "deploy/takoform-edge-v1", {
+        expectedEdgeProviderVersion: "1.0.1",
+        allowedForms: SUPPORTED_EDGE_1_0_1_FORMS,
+      });
+      expect(okAudit.violations).toEqual([]);
+      expect(okAudit.edgeProviderVersion).toBe("1.0.1");
+      expect(okAudit.declaredForms).toEqual([
+        "SQLiteMigrationApplication/1.0.0",
+        "SQLiteMigrationSet/1.0.0",
+        "WorkerBundle/1.0.0",
+        "WorkerVersion/1.0.0",
+      ]);
+
+      // Version drift (1.1.0 vs 1.0.1) fails closed.
+      await writeFile(
+        join(modDir, ".terraform.lock.hcl"),
+        lock101.replace('"1.0.1"', '"1.1.0"'),
+      );
+      const driftAudit = auditModuleDirectory(
+        repoDir,
+        "deploy/takoform-edge-v1",
+        {
+          expectedEdgeProviderVersion: "1.0.1",
+        },
+      );
+      expect(driftAudit.edgeProviderVersion).toBe("1.1.0");
+      expect(driftAudit.violations.map((v) => v.code)).toContain(
+        "edge_provider_version_mismatch",
+      );
+
+      // Missing takos-inc/edge pin fails closed.
+      await writeFile(
+        join(modDir, ".terraform.lock.hcl"),
+        'provider "registry.opentofu.org/hashicorp/random" {\n  version = "3.9.0"\n}\n',
+      );
+      const missingPinAudit = auditModuleDirectory(
+        repoDir,
+        "deploy/takoform-edge-v1",
+        {
+          expectedEdgeProviderVersion: "1.0.1",
+        },
+      );
+      expect(missingPinAudit.edgeProviderVersion).toBeNull();
+      expect(missingPinAudit.violations.map((v) => v.code)).toContain(
+        "missing_edge_provider_pin",
+      );
+    }));
+
+  test("audits local relative child modules, detects unsupported Edge Forms, and blocks child path traversal", () =>
+    withTempRepo(async (repoDir) => {
+      const modDir = join(repoDir, "deploy/takoform-edge-v1");
+      const childDir = join(modDir, "modules/edge-sqlite-app");
+      await mkdir(childDir, { recursive: true });
+      await writeFile(
+        join(modDir, "main.tf"),
+        `
+module "app" {
+  source = "./modules/edge-sqlite-app"
+}
+`,
+      );
+      await writeFile(
+        join(modDir, "variables.tf"),
+        makeVariablesTf(
+          "https://cdn.takosumi.com/child/worker-manifest.json",
+          "a".repeat(64),
+          "https://cdn.takosumi.com/child/schema-manifest.json",
+          "b".repeat(64),
+        ),
+      );
+      await writeFile(
+        join(modDir, ".terraform.lock.hcl"),
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+      );
+      await writeFile(
+        join(childDir, "main.tf"),
+        `
+${VALID_EDGE_MAIN_TF}
+resource "edge_sqlite_database" "db" {
+  name = "demo-db"
+}
+resource "edge_container" "runner" {
+  count = 0
+  name  = "demo-runner"
+}
+`,
+      );
+
+      const audit = auditModuleDirectory(repoDir, "deploy/takoform-edge-v1", {
+        expectedEdgeProviderVersion: "1.0.1",
+        allowedForms: SUPPORTED_EDGE_1_0_1_FORMS,
+      });
+      expect(audit.declaredForms).toContain("SQLiteDatabase/1.0.0");
+      expect(audit.declaredForms).toContain("Container/1.0.0");
+      expect(audit.rotatableResources).toContain(
+        "module.app.edge_worker_bundle.app",
+      );
+      expect(audit.violations.map((v) => v.code)).toEqual([
+        "unsupported_edge_form",
+      ]);
+
+      // Child module path escaping repo root is refused.
+      await writeFile(
+        join(modDir, "main.tf"),
+        `module "escape" {\n  source = "../../../../outside"\n}\n`,
+      );
+      const escapeAudit = auditModuleDirectory(
+        repoDir,
+        "deploy/takoform-edge-v1",
+      );
+      expect(escapeAudit.violations.map((v) => v.code)).toContain(
+        "invalid_module_path",
+      );
+    }));
+
+  test("detects unguarded ASSETS.fetch (Homer) while allowing guarded patterns (Yurucommu/Dashy)", async () => {
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { async fetch(request, env) { if (url.pathname === "/config") return new Response("ok"); return env.ASSETS.fetch(request); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { async fetch(request, env) { return env.ASSETS ? env.ASSETS.fetch(request) : new Response(null, { status: 404 }); } };`,
+      ),
+    ).toEqual([]);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { async fetch(request, env) { return env.ASSETS?.fetch(request) ?? new Response(null, { status: 404 }); } };`,
+      ),
+    ).toEqual([]);
+    expect(
+      detectUnguardedAssetsFetch(
+        `function mount(app) { app.all("*", async (c) => { if (c.env.ASSETS) { const res = await c.env.ASSETS.fetch(c.req.raw); if (res.status === 404) { return c.env.ASSETS.fetch(new Request(indexUrl)); } } }); }`,
+      ),
+    ).toEqual([]);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { if (!env.ASSETS) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+      ),
+    ).toEqual([]);
+    // Minified braceless `if(r.env.ASSETS)return r.env.ASSETS.fetch(...)` (Vyline pattern) is guarded.
+    expect(
+      detectUnguardedAssetsFetch(
+        `e.all("*",async(r)=>{if(r.env.ASSETS)return r.env.ASSETS.fetch(r.req.raw);return r.text("Not Found",404)})`,
+      ),
+    ).toEqual([]);
+
+    const badWorker =
+      "export default { fetch(req, env) { return env.ASSETS.fetch(req); } };\n";
+    const manifest = JSON.stringify({
+      entrypoint: "index.mjs",
+      files: [
+        {
+          path: "index.mjs",
+          url: "https://cdn.takosumi.com/homer/index.mjs",
+          sha256: sha256(badWorker),
+          mediaType: "application/javascript+module",
+        },
+      ],
+    });
+    const res = await verifyArtifactManifests(
+      [
+        {
+          kind: "worker",
+          url: "https://cdn.takosumi.com/homer/worker-manifest.json",
+          sha256: sha256(manifest),
+        },
+      ],
+      (async (input: RequestInfo | URL) =>
+        new Response(
+          String(input).endsWith("index.mjs") ? badWorker : manifest,
+          { status: 200 },
+        )) as unknown as typeof fetch,
+      4,
+      {},
+      { checkWorkerAssetsGuard: true },
+    );
+    expect(res.violations.map((v) => v.code)).toEqual([
+      "unguarded_assets_binding_call",
+    ]);
+  });
+
+  test("detects missing extensionless HTML routes linked from index.html (JSON Crack) without false positives", async () => {
+    const indexHtml = `<html><body><a href="/editor">Editor</a><a href="/docs">Docs</a></body></html>`;
+    const missing = detectMissingExtensionlessHtmlRoutes(
+      ["index.html", "editor.html", "docs.html", "404.html"],
+      indexHtml,
+    );
+    expect(missing.brokenCleanRoutes).toEqual(["docs", "editor"]);
+
+    const fixed = detectMissingExtensionlessHtmlRoutes(
+      ["index.html", "editor.html", "editor", "docs.html", "docs"],
+      indexHtml,
+    );
+    expect(fixed.brokenCleanRoutes).toEqual([]);
+
+    // Explicitly .html-linked pages (e.g. PDF.js web/viewer.html) do NOT trigger.
+    const dotHtmlLinked = detectMissingExtensionlessHtmlRoutes(
+      ["index.html", "web/viewer.html"],
+      `<html><body><a href="web/viewer.html">Viewer</a></body></html>`,
+    );
+    expect(dotHtmlLinked.brokenCleanRoutes).toEqual([]);
+
+    const editorHtml = "<html><body>editor</body></html>";
+    const assetsManifest = JSON.stringify({
+      files: [
+        {
+          path: "index.html",
+          url: "https://cdn.takosumi.com/jc/index.html",
+          sha256: sha256(indexHtml),
+          mediaType: "text/html",
+        },
+        {
+          path: "editor.html",
+          url: "https://cdn.takosumi.com/jc/editor.html",
+          sha256: sha256(editorHtml),
+          mediaType: "text/html",
+        },
+      ],
+    });
+    const res = await verifyArtifactManifests(
+      [
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/jc/assets-manifest.json",
+          sha256: sha256(assetsManifest),
+        },
+      ],
+      (async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("assets-manifest.json")) {
+          return new Response(assetsManifest, { status: 200 });
+        }
+        if (u.endsWith("index.html")) {
+          return new Response(indexHtml, { status: 200 });
+        }
+        return new Response(editorHtml, { status: 200 });
+      }) as unknown as typeof fetch,
+      4,
+      {},
+      {
+        checkStaticHtmlRoutes: true,
+        isStaticOnly: true,
+        notFoundHandling: "single_page_application",
+      },
+    );
+    expect(res.violations.map((v) => v.code)).toEqual([
+      "missing_extensionless_html_route",
+    ]);
+  });
+
+  test("OFFICIAL_SOURCES covers 45 visible listings + 1 in_development and CLI parseArgs fails closed", () => {
+    const visible = OFFICIAL_SOURCES.filter(
+      (s) => s.availability === "visible",
+    );
+    const inDev = OFFICIAL_SOURCES.filter(
+      (s) => s.availability === "in_development",
+    );
+    expect(visible).toHaveLength(45);
+    expect(inDev.map((s) => `${s.scope}/${s.slug}`)).toEqual([
+      "tako/takos-computer",
+    ]);
+
+    expect(parseArgs([])).toEqual({
+      storeUrl: null,
+      listingFilter: null,
+      json: false,
+      includeInDevelopment: false,
+      concurrency: 4,
+      edgeVersion: "2.0.0",
+    });
+    expect(
+      parseArgs([
+        "--store-url=https://store.takosumi.com",
+        "--concurrency",
+        "6",
+        "--edge-version=1.0.1",
+        "--include-in-development",
+        "--listing",
+        "tako/yurucommu",
+        "--json",
+      ]),
+    ).toEqual({
+      storeUrl: "https://store.takosumi.com",
+      listingFilter: "tako/yurucommu",
+      json: true,
+      includeInDevelopment: true,
+      concurrency: 6,
+      edgeVersion: "1.0.1",
+    });
+    expect(parseArgs(["--edge-version=2.0.0"])).toEqual({
+      storeUrl: null,
+      listingFilter: null,
+      json: false,
+      includeInDevelopment: false,
+      concurrency: 4,
+      edgeVersion: "2.0.0",
+    });
+    expect(parseArgs(["--edge-version", "2.0.0"])).toEqual({
+      storeUrl: null,
+      listingFilter: null,
+      json: false,
+      includeInDevelopment: false,
+      concurrency: 4,
+      edgeVersion: "2.0.0",
+    });
+    for (const badArgv of [
+      ["--unknown"],
+      ["--concurrency", "0"],
+      ["--concurrency", "01"],
+      ["--concurrency=04"],
+      ["--concurrency", "17"],
+      ["--concurrency", "abc"],
+      ["--edge-version", "1.0"],
+      ["--edge-version", ""],
+      ["--edge-version", "1.1.0"],
+      ["--edge-version=3.0.0"],
+      ["--edge-version=toString"],
+      ["--listing"],
+      ["--listing", "--json"],
+      ["--listing="],
+      ["--listing=   "],
+      ["--listing=--json"],
+      ["--listing= tako/yurucommu"],
+      ["--store-url"],
+      ["--store-url", "--json"],
+      ["--store-url="],
+      ["--store-url=   "],
+      ["--store-url=--json"],
+      ["--store-url= https://store.takosumi.com"],
+      ["--store-url=http://store.takosumi.com"],
+      ["--store-url", "https://localhost"],
+      ["--store-url=https://127.0.0.1"],
+    ]) {
+      expect(() => parseArgs(badArgv)).toThrow();
+    }
+  });
+
+  test("detects child module cycles, deduplicates non-cyclic diamonds, and fails closed on depth overflow", () =>
+    withTempRepo(async (repoDir) => {
+      // 1. True cycle: root -> ./modules/a -> ../b -> ../a
+      const cycleRoot = join(repoDir, "deploy/cycle");
+      const modA = join(cycleRoot, "modules/a");
+      const modB = join(cycleRoot, "modules/b");
+      await mkdir(modA, { recursive: true });
+      await mkdir(modB, { recursive: true });
+      await writeFile(
+        join(cycleRoot, ".terraform.lock.hcl"),
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+      );
+      await writeFile(
+        join(cycleRoot, "main.tf"),
+        `module "a" {\n  source = "./modules/a"\n}\n`,
+      );
+      await writeFile(
+        join(modA, "main.tf"),
+        `module "b" {\n  source = "../b"\n}\n`,
+      );
+      await writeFile(
+        join(modB, "main.tf"),
+        `module "a_again" {\n  source = "../a"\n}\n`,
+      );
+      const cycleAudit = auditModuleDirectory(repoDir, "deploy/cycle", {
+        expectedEdgeProviderVersion: "1.0.1",
+      });
+      expect(cycleAudit.violations.map((v) => v.code)).toContain(
+        "child_module_cycle",
+      );
+
+      // 2. Non-cyclic diamond: root -> a -> shared AND root -> b -> shared (no false cycle, deduplicated)
+      const diamondRoot = join(repoDir, "deploy/diamond");
+      const dA = join(diamondRoot, "modules/a");
+      const dB = join(diamondRoot, "modules/b");
+      const dShared = join(diamondRoot, "modules/shared");
+      await mkdir(dA, { recursive: true });
+      await mkdir(dB, { recursive: true });
+      await mkdir(dShared, { recursive: true });
+      await writeFile(
+        join(diamondRoot, ".terraform.lock.hcl"),
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+      );
+      await writeFile(
+        join(diamondRoot, "main.tf"),
+        `module "a" {\n  source = "./modules/a"\n}\nmodule "b" {\n  source = "./modules/b"\n}\n`,
+      );
+      await writeFile(
+        join(dA, "main.tf"),
+        `module "s" {\n  source = "../shared"\n}\n`,
+      );
+      await writeFile(
+        join(dB, "main.tf"),
+        `module "s" {\n  source = "../shared"\n}\n`,
+      );
+      await writeFile(
+        join(dShared, "main.tf"),
+        `resource "edge_sqlite_database" "db" {\n  name = "shared-db"\n}\n`,
+      );
+      const diamondAudit = auditModuleDirectory(repoDir, "deploy/diamond", {
+        expectedEdgeProviderVersion: "1.0.1",
+        allowedForms: SUPPORTED_EDGE_1_0_1_FORMS,
+      });
+      expect(diamondAudit.violations).toEqual([]);
+      expect(diamondAudit.declaredForms).toEqual(["SQLiteDatabase/1.0.0"]);
+
+      // 3. Depth > MAX_CHILD_MODULE_DEPTH (4) fails closed with child_module_depth_exceeded
+      const deepRoot = join(repoDir, "deploy/deep");
+      let curr = deepRoot;
+      for (let d = 0; d <= 5; d += 1) {
+        await mkdir(curr, { recursive: true });
+        if (d === 0) {
+          await writeFile(
+            join(curr, ".terraform.lock.hcl"),
+            'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+          );
+        }
+        if (d < 5) {
+          await writeFile(
+            join(curr, "main.tf"),
+            `module "n${d + 1}" {\n  source = "./n${d + 1}"\n}\n`,
+          );
+          curr = join(curr, `n${d + 1}`);
+        } else {
+          await writeFile(
+            join(curr, "main.tf"),
+            `resource "edge_container" "hidden" {\n  name = "hidden"\n}\n`,
+          );
+        }
+      }
+      const deepAudit = auditModuleDirectory(repoDir, "deploy/deep", {
+        expectedEdgeProviderVersion: "1.0.1",
+      });
+      expect(deepAudit.violations.map((v) => v.code)).toContain(
+        "child_module_depth_exceeded",
+      );
+    }));
+
+  test("strictly validates .terraform.lock.hcl and contains malformed lockfiles per listing", () =>
+    withTempRepo(async (repoDir) => {
+      // Valid lockfile with comments, constraints, and hashes
+      const validLock = `
+# OpenTofu lockfile
+// line comment
+/* block
+   comment */
+provider "registry.opentofu.org/takos-inc/edge" {
+  version     = "1.0.1"
+  constraints = "~> 1.0"
+  hashes = [
+    "h1:abc123=",
+    "zh:0123456789abcdef",
+  ]
+}
+`;
+      expect(
+        parseLockfileProviders(validLock).get(
+          "registry.opentofu.org/takos-inc/edge",
+        ),
+      ).toBe("1.0.1");
+
+      // Invalid lockfile shapes must throw in parseLockfileProviders
+      const malformedLockfiles = [
+        // Unknown top-level block
+        'resource "edge_module_worker" "app" {\n  name = "x"\n}\n',
+        // Top-level attribute
+        'version = "1.0.1"\n',
+        // Missing label
+        'provider {\n  version = "1.0.1"\n}\n',
+        // Extra label
+        'provider "registry.opentofu.org/takos-inc/edge" "extra" {\n  version = "1.0.1"\n}\n',
+        // Unquoted label
+        'provider edge {\n  version = "1.0.1"\n}\n',
+        // Stray trailing garbage on attribute line
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1" junk\n}\n',
+        // Unknown attribute / nested block
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n  nested {}\n}\n',
+        // Non-string version
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = 101\n}\n',
+        // Interpolated version
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "${var.v}"\n}\n',
+        // Non-SemVer version
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "v1.0.1"\n}\n',
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0"\n}\n',
+        // Missing version
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  constraints = "~> 1.0"\n}\n',
+        // Unterminated block comment
+        '/* unclosed\nprovider "registry.opentofu.org/takos-inc/edge" { version = "1.0.1" }\n',
+        // Duplicate provider address (case-insensitive)
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\nprovider "REGISTRY.OPENTOFU.ORG/takos-inc/edge" {\n  version = "1.0.1"\n}\n',
+        // Multiple takos-inc/edge entries across registries
+        'provider "registry.opentofu.org/takos-inc/edge" {\n  version = "1.0.1"\n}\nprovider "registry.terraform.io/takos-inc/edge" {\n  version = "1.1.0"\n}\n',
+      ];
+      for (const bad of malformedLockfiles) {
+        expect(() => parseLockfileProviders(bad)).toThrow();
+      }
+
+      // Per-listing containment in a batch: malformed lockfile fails ONLY its own listing
+      const badMod = join(repoDir, "deploy/bad-lock");
+      const goodMod = join(repoDir, "deploy/good-lock");
+      await mkdir(badMod, { recursive: true });
+      await mkdir(goodMod, { recursive: true });
+      await writeFile(
+        join(badMod, "main.tf"),
+        `resource "edge_sqlite_database" "db" {\n  name = "db"\n}\n`,
+      );
+      await writeFile(
+        join(badMod, ".terraform.lock.hcl"),
+        malformedLockfiles[0]!,
+      );
+      await writeFile(
+        join(goodMod, "main.tf"),
+        `resource "edge_sqlite_database" "db" {\n  name = "db"\n}\n`,
+      );
+      await writeFile(join(goodMod, ".terraform.lock.hcl"), validLock);
+
+      const summary = await checkCatalogConformance(
+        [
+          {
+            id: "tako/bad-lock",
+            git: "https://github.com/takos-inc/demo.git",
+            path: "deploy/bad-lock",
+          },
+          {
+            id: "tako/good-lock",
+            git: "https://github.com/takos-inc/demo.git",
+            path: "deploy/good-lock",
+          },
+        ],
+        {
+          expectedEdgeProviderVersion: "1.0.1",
+          allowedForms: SUPPORTED_EDGE_1_0_1_FORMS,
+          resolveGitRefs: async () => [
+            { ref: "refs/tags/v1.0.0", commit: "3".repeat(40) },
+          ],
+          checkoutSource: async () => ({ repoDir, cleanup: () => {} }),
+        },
+      );
+      expect(summary.ok).toBe(false);
+      expect(summary.checkedCount).toBe(2);
+      expect(summary.listings[0]?.ok).toBe(false);
+      expect(summary.listings[0]?.violations.map((v) => v.code)).toContain(
+        "invalid_terraform_lockfile",
+      );
+      expect(summary.listings[1]?.ok).toBe(true);
+    }));
+
+  test("hardens AST detectUnguardedAssetsFetch against strings, comments, destructuring, brackets, and control-flow bypasses", () => {
+    // 1. Strings, template literals, and comments do NOT produce false positives or corrupt braces
+    expect(
+      detectUnguardedAssetsFetch(`
+        // env.ASSETS.fetch(req);
+        /* env.ASSETS.fetch(req); */
+        const a = "env.ASSETS.fetch(req)";
+        const b = \`env.ASSETS.fetch(req)\`;
+        export default {
+          fetch(req, env) {
+            if (env.ASSETS) {
+              const trick = "}";
+              return env.ASSETS.fetch(req);
+            }
+            return new Response(null, { status: 404 });
+          }
+        };
+      `),
+    ).toEqual([]);
+
+    // String cannot spoof an enclosing `if (env.ASSETS) {`
+    expect(
+      detectUnguardedAssetsFetch(`
+        export default {
+          fetch(req, env) {
+            const spoof = "if (env.ASSETS) {";
+            return env.ASSETS.fetch(req);
+          }
+        };
+      `),
+    ).toHaveLength(1);
+
+    // 2. Destructured bare ASSETS.fetch(...) and bracket access env["ASSETS"].fetch(...)
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, { ASSETS }) { return ASSETS.fetch(req); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, { ASSETS }) { if (!ASSETS) return new Response(null, { status: 404 }); return ASSETS.fetch(req); } };`,
+      ),
+    ).toEqual([]);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { return env["ASSETS"].fetch(req); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { return env['ASSETS'].fetch(req); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { return env.ASSETS["fetch"](req); } };`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { if (env["ASSETS"]) return env["ASSETS"].fetch(req); return new Response(null, { status: 404 }); } };`,
+      ),
+    ).toEqual([]);
+    // env?.ASSETS.fetch(req) only guards nullish env, NOT missing ASSETS!
+    expect(
+      detectUnguardedAssetsFetch(
+        `export default { fetch(req, env) { return env?.ASSETS.fetch(req); } };`,
+      ),
+    ).toHaveLength(1);
+
+    // 3. Negated checks MUST NOT guard calls inside their then-branch
+    for (const badNegated of [
+      `export default { fetch(req, env) { if (!env.ASSETS) { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS === undefined) { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS == null) { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (typeof env.ASSETS === "undefined") { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS === void 0) { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS === null) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+    ]) {
+      expect(detectUnguardedAssetsFetch(badNegated)).toHaveLength(1);
+    }
+
+    // Valid negated else-branch & early-exit guards
+    for (const validNegated of [
+      `export default { fetch(req, env) { if (!env.ASSETS) { return new Response(null, { status: 404 }); } else { return env.ASSETS.fetch(req); } } };`,
+      `export default { fetch(req, env) { if (env.ASSETS == null) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (env.ASSETS === void 0) throw new Error("missing"); return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (!env.ASSETS || isBlocked) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { return !env.ASSETS ? new Response(null, { status: 404 }) : env.ASSETS.fetch(req); } };`,
+    ]) {
+      expect(detectUnguardedAssetsFetch(validNegated)).toEqual([]);
+    }
+
+    // 4. Unrelated prior ternary, inverted ternary, and nested-if early-exit bypasses MUST be caught
+    for (const bypass of [
+      `export default { fetch(req, env) { const x = env.ASSETS ? 1 : 0; return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { return env.ASSETS ? new Response("ok") : env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (other) { if (!env.ASSETS) return new Response(null, { status: 404 }); } return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (!env.ASSETS) { console.log("missing"); } return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (!env.ASSETS && other) return new Response(null, { status: 404 }); return env.ASSETS.fetch(req); } };`,
+      `export default { fetch(req, env) { if (other || env.ASSETS) { return env.ASSETS.fetch(req); } } };`,
+    ]) {
+      expect(detectUnguardedAssetsFetch(bypass)).toHaveLength(1);
+    }
+  });
+
+  test("tightens detectMissingExtensionlessHtmlRoutes for trailing slashes, relative/case-insensitive links, comments/prefetch, and all not_found_handling modes", async () => {
+    // Trailing slash, relative links, uppercase HREF, and comment/prefetch mentioning .html
+    const htmlWithVariants = `
+      <html>
+        <head><link rel="prefetch" href="/editor.html"></head>
+        <body>
+          <!-- editor.html and <a href="/ghost">commented out</a> -->
+          <a HREF="/editor/">Editor</a>
+          <a href="./docs">Docs</a>
+          <a href="about">About</a>
+          <form ACTION="./submit?next=1"></form>
+          <script>const s = '<a href="/ghost2">not a real link</a>';</script>
+        </body>
+      </html>
+    `;
+    const result = detectMissingExtensionlessHtmlRoutes(
+      [
+        "index.html",
+        "editor.html",
+        "docs.html",
+        "about.html",
+        "submit.html",
+        "ghost.html",
+        "ghost2.html",
+      ],
+      htmlWithVariants,
+    );
+    expect(result.brokenCleanRoutes).toEqual([
+      "about",
+      "docs",
+      "editor",
+      "submit",
+    ]);
+
+    // Trailing-slash link `/editor/` is satisfied if `editor/index.html` exists
+    expect(
+      detectMissingExtensionlessHtmlRoutes(
+        ["index.html", "editor.html", "editor/index.html"],
+        `<a href="/editor/">Editor</a>`,
+      ).brokenCleanRoutes,
+    ).toEqual([]);
+
+    // verifyArtifactManifests enforces static HTML routes for "none", "404-page", and null too (not just SPA)
+    const indexHtml = `<html><body><a href="/editor/">Editor</a></body></html>`;
+    const editorHtml = `<html><body>editor</body></html>`;
+    const assetsManifest = JSON.stringify({
+      files: [
+        {
+          path: "index.html",
+          url: "https://cdn.takosumi.com/static-none/index.html",
+          sha256: sha256(indexHtml),
+          mediaType: "text/html",
+        },
+        {
+          path: "editor.html",
+          url: "https://cdn.takosumi.com/static-none/editor.html",
+          sha256: sha256(editorHtml),
+          mediaType: "text/html",
+        },
+      ],
+    });
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.endsWith("assets-manifest.json")) {
+        return new Response(assetsManifest, { status: 200 });
+      }
+      if (u.endsWith("index.html"))
+        return new Response(indexHtml, { status: 200 });
+      return new Response(editorHtml, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    for (const mode of ["single_page_application", "none", "404-page", null]) {
+      const res = await verifyArtifactManifests(
+        [
+          {
+            kind: "assets",
+            url: "https://cdn.takosumi.com/static-none/assets-manifest.json",
+            sha256: sha256(assetsManifest),
+          },
+        ],
+        mockFetch,
+        4,
+        {},
+        {
+          checkStaticHtmlRoutes: true,
+          isStaticOnly: true,
+          notFoundHandling: mode,
+        },
+      );
+      expect(res.violations.map((v) => v.code)).toEqual([
+        "missing_extensionless_html_route",
+      ]);
+    }
+  });
+
+  test("mapBounded aborts new dequeues, drains in-flight tasks, and checkListingConformance contains unexpected audit errors", async () => {
+    const started: number[] = [];
+    let inflightFinished = false;
+
+    await expect(
+      mapBounded([0, 1, 2, 3, 4], 2, async (item) => {
+        started.push(item);
+        if (item === 0) {
+          await new Promise((r) => setTimeout(r, 10));
+          throw new Error("first-boom");
+        }
+        if (item === 1) {
+          await new Promise((r) => setTimeout(r, 40));
+          inflightFinished = true;
+          throw new Error("second-boom");
+        }
+        return item;
+      }),
+    ).rejects.toThrow("first-boom");
+
+    expect(inflightFinished).toBe(true);
+    expect(started).toEqual([0, 1]);
+
+    // Unexpected exception from auditModule is contained per listing and cleanup still runs
+    let cleanedUp = 0;
+    const summary = await checkCatalogConformance(
+      [
+        {
+          id: "tako/crashes",
+          git: "https://github.com/takos-inc/demo.git",
+          path: "deploy/a",
+        },
+        {
+          id: "tako/healthy",
+          git: "https://github.com/takos-inc/demo.git",
+          path: "deploy/b",
+        },
+      ],
+      {
+        listingConcurrency: 2,
+        resolveGitRefs: async () => [
+          { ref: "refs/tags/v1.0.0", commit: "4".repeat(40) },
+        ],
+        checkoutSource: async () => ({
+          repoDir: "/tmp/unused",
+          cleanup: () => {
+            cleanedUp += 1;
+          },
+        }),
+        auditModule: (_repoDir, modPath) => {
+          if (modPath === "deploy/a") {
+            throw new Error("simulated filesystem fault");
+          }
+          return {
+            tfFileCount: 1,
+            hasLockfile: true,
+            edgeProviderVersion: "1.0.1",
+            hasTakosumiManifest: false,
+            isStaticOnly: false,
+            notFoundHandling: null,
+            declaredResources: [],
+            declaredForms: [],
+            rotatableResources: [],
+            artifactPins: [],
+            violations: [],
+          };
+        },
+      },
+    );
+    expect(cleanedUp).toBe(2);
+    expect(summary.ok).toBe(false);
+    expect(summary.listings[0]?.ok).toBe(false);
+    expect(summary.listings[0]?.violations.map((v) => v.code)).toEqual([
+      "module_audit_error",
+    ]);
+    expect(summary.listings[1]?.ok).toBe(true);
+  });
+});
+
+describe("catalog conformance — Edge Forms 2.0.0 dual-version support", () => {
+  const EDGE_V2_LOCKFILE = `
+provider "registry.opentofu.org/takos-inc/edge" {
+  version     = "2.0.0"
+  constraints = "~> 2.0"
+}
+`;
+
+  const EDGE_V1_LOCKFILE = `
+provider "registry.opentofu.org/takos-inc/edge" {
+  version     = "1.0.1"
+  constraints = "~> 1.0"
+}
+`;
+
+  test("registers all 11 Edge 2.0.0 Forms with 2.0.0 as default while preserving 1.0.1", () => {
+    expect(DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION).toBe("2.0.0");
+    expect(Object.keys(SUPPORTED_EDGE_FORMS_BY_VERSION).sort()).toEqual([
+      "1.0.1",
+      "2.0.0",
+    ]);
+    expect(Object.keys(EDGE_V2_RESOURCE_TO_FORM).sort()).toEqual([
+      "edge_actor_namespace",
+      "edge_container",
+      "edge_cron_trigger",
+      "edge_custom_domain",
+      "edge_kv_namespace",
+      "edge_object_bucket",
+      "edge_queue",
+      "edge_queue_consumer",
+      "edge_sqlite_database",
+      "edge_sqlite_migration",
+      "edge_worker",
+    ]);
+    expect([...SUPPORTED_EDGE_2_0_0_FORMS].sort()).toEqual([
+      "ActorNamespace/2.0.0",
+      "Container/2.0.0",
+      "CronTrigger/2.0.0",
+      "CustomDomain/2.0.0",
+      "KVNamespace/2.0.0",
+      "ObjectBucket/2.0.0",
+      "Queue/2.0.0",
+      "QueueConsumer/2.0.0",
+      "SQLiteDatabase/2.0.0",
+      "SQLiteMigration/2.0.0",
+      "Worker/2.0.0",
+    ]);
+    expect(isEdgeV2Version("1.0.1")).toBe(false);
+    expect(isEdgeV2Version("2.0.0")).toBe(true);
+    expect(edgeResourceToFormMap("1.0.1")).toBe(EDGE_RESOURCE_TO_FORM);
+    expect(edgeResourceToFormMap("2.0.0")).toBe(EDGE_V2_RESOURCE_TO_FORM);
+    expect(maxManifestFilesForEdgeVersion("1.0.1")).toBe(MAX_MANIFEST_FILES);
+    expect(maxManifestFilesForEdgeVersion("2.0.0")).toBe(
+      MAX_EDGE_V2_MANIFEST_FILES,
+    );
+    expect(MAX_MANIFEST_FILES).toBe(512);
+    expect(MAX_EDGE_V2_MANIFEST_FILES).toBe(2048);
+
+    const singleLineObj = parseHclObjectAttributes(
+      `{ compatibility_date = "2026-04-01", assets = { manifest = local.a, html_handling = "none" } }`,
+    );
+    expect(singleLineObj?.get("compatibility_date")).toBe('"2026-04-01"');
+    expect(singleLineObj?.has("assets")).toBe(true);
+  });
+
+  test("audits all 11 Edge 2.0.0 resources in place without requiring create_before_destroy or content-addressed names", () =>
+    withTempRepo(async (repoDir) => {
+      const modDir = join(repoDir, "deploy/edge-v2");
+      await mkdir(modDir, { recursive: true });
+      await writeFile(join(modDir, ".terraform.lock.hcl"), EDGE_V2_LOCKFILE);
+      await writeFile(
+        join(modDir, "main.tf"),
+        `
+resource "edge_sqlite_database" "db" {
+  name = "app-db"
+  spec = {}
+}
+
+resource "edge_sqlite_migration" "schema" {
+  name = "app-schema"
+  spec = {
+    database = { resource_uid = edge_sqlite_database.db.id }
+    manifest = {
+      url    = var.schema_manifest_url
+      sha256 = var.schema_manifest_sha256
+    }
+  }
+}
+
+resource "edge_kv_namespace" "cache" {
+  name = "app-cache"
+}
+
+resource "edge_object_bucket" "uploads" {
+  name = "app-uploads"
+  spec = {}
+}
+
+resource "edge_queue" "jobs" {
+  name = "app-jobs"
+  spec = {}
+}
+
+resource "edge_actor_namespace" "rooms" {
+  name = "app-rooms"
+  spec = {
+    class_name = "RoomActor"
+  }
+}
+
+resource "edge_container" "backend" {
+  name = "app-backend"
+  spec = {
+    image = "registry.example.com/app/backend@sha256:${"c".repeat(64)}"
+    port  = 8080
+  }
+}
+
+resource "edge_worker" "app" {
+  name = "app-worker"
+  spec = {
+    compatibility_date = "2026-04-01"
+    code = {
+      manifest = {
+        url    = var.worker_manifest_url
+        sha256 = var.worker_manifest_sha256
+      }
+    }
+    assets = {
+      manifest = {
+        url    = var.assets_manifest_url
+        sha256 = var.assets_manifest_sha256
+      }
+      binding            = "ASSETS"
+      run_worker_first   = true
+      html_handling      = "auto-trailing-slash"
+      not_found_handling = "single-page-application"
+    }
+  }
+}
+
+resource "edge_custom_domain" "public" {
+  name = "app-domain"
+  spec = {
+    hostname = "app.example.com"
+    target   = { resource_uid = edge_worker.app.id }
+  }
+}
+
+resource "edge_queue_consumer" "jobs" {
+  name = "app-jobs-consumer"
+  spec = {
+    queue  = { resource_uid = edge_queue.jobs.id }
+    worker = { resource_uid = edge_worker.app.id }
+  }
+}
+
+resource "edge_cron_trigger" "nightly" {
+  name = "app-nightly"
+  spec = {
+    worker   = { resource_uid = edge_worker.app.id }
+    schedule = "0 3 * * *"
+  }
+}
+`,
+      );
+      await writeFile(
+        join(modDir, "variables.tf"),
+        `
+variable "worker_manifest_url" {
+  type    = string
+  default = "https://artifacts.takosumi.com/v2/worker-manifest.json"
+}
+variable "worker_manifest_sha256" {
+  type    = string
+  default = "${"a".repeat(64)}"
+}
+variable "assets_manifest_url" {
+  type    = string
+  default = "https://artifacts.takosumi.com/v2/assets-manifest.json"
+}
+variable "assets_manifest_sha256" {
+  type    = string
+  default = "${"b".repeat(64)}"
+}
+variable "schema_manifest_url" {
+  type    = string
+  default = "https://artifacts.takosumi.com/v2/schema-manifest.json"
+}
+variable "schema_manifest_sha256" {
+  type    = string
+  default = "${"c".repeat(64)}"
+}
+`,
+      );
+
+      const audit = auditModuleDirectory(repoDir, "deploy/edge-v2", {
+        expectedEdgeProviderVersion: "2.0.0",
+        allowedForms: SUPPORTED_EDGE_2_0_0_FORMS,
+      });
+      expect(audit.violations).toEqual([]);
+      expect(audit.edgeProviderVersion).toBe("2.0.0");
+      expect(audit.isStaticOnly).toBe(false);
+      expect(audit.htmlHandling).toBe("auto-trailing-slash");
+      expect(audit.notFoundHandling).toBe("single-page-application");
+      expect(audit.hasDeclaredAssetsBinding).toBe(true);
+      expect(audit.rotatableResources).toEqual([]);
+      expect(audit.declaredForms).toEqual(
+        [...SUPPORTED_EDGE_2_0_0_FORMS].sort(),
+      );
+      expect(audit.artifactPins.map((pin) => pin.kind)).toEqual([
+        "worker",
+        "assets",
+        "schema",
+      ]);
+    }));
+
+  test("rejects v1-only resources under 2.0.0 and v2-only resources under 1.0.1", () =>
+    withTempRepo(async (repoDir) => {
+      // 1. v1-only resources rejected under 2.0.0
+      const v1Dir = join(repoDir, "deploy/v1-mod");
+      await mkdir(v1Dir, { recursive: true });
+      await writeFile(join(v1Dir, ".terraform.lock.hcl"), EDGE_V2_LOCKFILE);
+      await writeFile(
+        join(v1Dir, "main.tf"),
+        `
+resource "edge_module_worker" "app" {
+  name = "app"
+}
+resource "edge_worker_bundle" "app" {
+  name = "app-bundle"
+}
+resource "edge_sqlite_migration_set" "schema" {
+  name = "app-schema"
+}
+resource "edge_at_least_once_queue" "jobs" {
+  name = "app-jobs"
+}
+resource "edge_worker_cron_trigger" "nightly" {
+  name = "app-nightly"
+}
+`,
+      );
+      const v1UnderV2 = auditModuleDirectory(repoDir, "deploy/v1-mod", {
+        expectedEdgeProviderVersion: "2.0.0",
+        allowedForms: SUPPORTED_EDGE_2_0_0_FORMS,
+      });
+      const unknownInV2 = v1UnderV2.violations
+        .filter((v) => v.code === "unknown_edge_resource_type")
+        .map((v) => v.message);
+      expect(unknownInV2).toHaveLength(5);
+      expect(v1UnderV2.rotatableResources).toEqual([]);
+
+      // 2. v2-only resources rejected under 1.0.1 (and edge_container rejected as unsupported Container/1.0.0)
+      const v2Dir = join(repoDir, "deploy/v2-mod");
+      await mkdir(v2Dir, { recursive: true });
+      await writeFile(join(v2Dir, ".terraform.lock.hcl"), EDGE_V1_LOCKFILE);
+      await writeFile(
+        join(v2Dir, "main.tf"),
+        `
+resource "edge_worker" "app" {
+  name = "app"
+  spec = {
+    compatibility_date = "2026-04-01"
+    code = { manifest = { url = "https://artifacts.takosumi.com/w.json", sha256 = "${"a".repeat(64)}" } }
+  }
+}
+resource "edge_custom_domain" "dom" {
+  name = "dom"
+}
+resource "edge_sqlite_migration" "mig" {
+  name = "mig"
+}
+resource "edge_queue" "q" {
+  name = "q"
+}
+resource "edge_cron_trigger" "cron" {
+  name = "cron"
+}
+resource "edge_container" "box" {
+  name = "box"
+}
+`,
+      );
+      const v2UnderV1 = auditModuleDirectory(repoDir, "deploy/v2-mod", {
+        expectedEdgeProviderVersion: "1.0.1",
+        allowedForms: SUPPORTED_EDGE_1_0_1_FORMS,
+      });
+      const unknownInV1 = v2UnderV1.violations.filter(
+        (v) => v.code === "unknown_edge_resource_type",
+      );
+      expect(unknownInV1).toHaveLength(5);
+      expect(
+        v2UnderV1.violations.some(
+          (v) =>
+            v.code === "unsupported_edge_form" &&
+            v.message.includes("Container/1.0.0"),
+        ),
+      ).toBe(true);
+    }));
+
+  test("validates edge_worker code/assets and edge_sqlite_migration manifest pin requirements under 2.0.0", () =>
+    withTempRepo(async (repoDir) => {
+      const modDir = join(repoDir, "deploy/missing-pins");
+      await mkdir(modDir, { recursive: true });
+      await writeFile(join(modDir, ".terraform.lock.hcl"), EDGE_V2_LOCKFILE);
+      await writeFile(
+        join(modDir, "main.tf"),
+        `
+resource "edge_worker" "app" {
+  name = "app"
+  spec = {
+    compatibility_date = "2026-04-01"
+    code = {
+      manifest = {
+        url    = var.worker_manifest_url
+        sha256 = var.worker_manifest_sha256
+      }
+    }
+    assets = {
+      manifest = {
+        url    = var.assets_manifest_url
+        sha256 = var.assets_manifest_sha256
+      }
+    }
+  }
+}
+
+resource "edge_sqlite_migration" "schema" {
+  name = "app-schema"
+  spec = {
+    database = { resource_uid = "db_1" }
+    manifest = {
+      url    = var.schema_manifest_url
+      sha256 = var.schema_manifest_sha256
+    }
+  }
+}
+`,
+      );
+      await writeFile(
+        join(modDir, "variables.tf"),
+        `
+variable "worker_manifest_url" { type = string }
+variable "worker_manifest_sha256" { type = string }
+variable "assets_manifest_url" { type = string }
+variable "assets_manifest_sha256" { type = string }
+variable "schema_manifest_url" { type = string }
+variable "schema_manifest_sha256" { type = string }
+`,
+      );
+
+      const audit = auditModuleDirectory(repoDir, "deploy/missing-pins", {
+        expectedEdgeProviderVersion: "2.0.0",
+        allowedForms: SUPPORTED_EDGE_2_0_0_FORMS,
+      });
+      const codes = audit.violations.map((v) => v.code).sort();
+      expect(codes).toEqual([
+        "missing_assets_manifest_defaults",
+        "missing_schema_manifest_defaults",
+        "missing_worker_manifest_defaults",
+      ]);
+    }));
+
+  test("enforces static edge_worker HTML routing by html_handling and ASSETS guard by assets.binding under 2.0.0", () =>
+    withTempRepo(async (repoDir) => {
+      const indexHtml = `<html><body><a href="/editor">Editor</a></body></html>`;
+      const editorHtml = `<html><body>editor</body></html>`;
+      const assetsManifest = JSON.stringify({
+        files: [
+          {
+            path: "index.html",
+            url: "https://cdn.takosumi.com/v2-static/index.html",
+            sha256: sha256(indexHtml),
+            mediaType: "text/html",
+          },
+          {
+            path: "editor.html",
+            url: "https://cdn.takosumi.com/v2-static/editor.html",
+            sha256: sha256(editorHtml),
+            mediaType: "text/html",
+          },
+        ],
+      });
+      const assetsManifestSha = sha256(assetsManifest);
+      const workerJsUnguardedAssets = `export default { fetch(req, env) { return env.ASSETS.fetch(req); } };`;
+      const workerManifest = JSON.stringify({
+        entrypoint: "worker.js",
+        files: [
+          {
+            path: "worker.js",
+            url: "https://cdn.takosumi.com/v2-worker/worker.js",
+            sha256: sha256(workerJsUnguardedAssets),
+            moduleType: "esm",
+          },
+        ],
+      });
+      const workerManifestSha = sha256(workerManifest);
+
+      const mockFetch = (async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("assets-manifest.json")) {
+          return new Response(assetsManifest, { status: 200 });
+        }
+        if (u.endsWith("index.html")) {
+          return new Response(indexHtml, { status: 200 });
+        }
+        if (u.endsWith("editor.html")) {
+          return new Response(editorHtml, { status: 200 });
+        }
+        if (u.endsWith("worker-manifest.json")) {
+          return new Response(workerManifest, { status: 200 });
+        }
+        if (u.endsWith("worker.js")) {
+          return new Response(workerJsUnguardedAssets, { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      }) as unknown as typeof fetch;
+
+      // 1. Static-only edge_worker with default html_handling ("auto-trailing-slash") passes clean HTML routes
+      const staticAutoDir = join(repoDir, "deploy/static-auto");
+      await mkdir(staticAutoDir, { recursive: true });
+      await writeFile(
+        join(staticAutoDir, ".terraform.lock.hcl"),
+        EDGE_V2_LOCKFILE,
+      );
+      await writeFile(
+        join(staticAutoDir, "main.tf"),
+        `
+resource "edge_worker" "site" {
+  name = "demo-site"
+  spec = {
+    compatibility_date = "2026-04-01"
+    assets = {
+      manifest           = { url = var.assets_manifest_url, sha256 = var.assets_manifest_sha256 }
+      not_found_handling = "404-page"
+    }
+  }
+}
+`,
+      );
+      await writeFile(
+        join(staticAutoDir, "variables.tf"),
+        `
+variable "assets_manifest_url" { default = "https://cdn.takosumi.com/v2-static/assets-manifest.json" }
+variable "assets_manifest_sha256" { default = "${assetsManifestSha}" }
+`,
+      );
+
+      const staticAutoReport = await checkListingConformance(
+        {
+          id: "tako/static-auto",
+          git: "https://github.com/takos-inc/demo.git",
+          path: "deploy/static-auto",
+        },
+        {
+          expectedEdgeProviderVersion: "2.0.0",
+          allowedForms: SUPPORTED_EDGE_2_0_0_FORMS,
+          checkStaticHtmlRoutes: true,
+          checkWorkerAssetsGuard: true,
+          fetchImpl: mockFetch,
+          resolveGitRefs: async () => [
+            { ref: "refs/tags/v2.0.0", commit: "5".repeat(40) },
+          ],
+          checkoutSource: async () => ({ repoDir, cleanup: () => {} }),
+        },
+      );
+      expect(staticAutoReport.ok).toBe(true);
+      expect(staticAutoReport.isStaticOnly).toBe(true);
+      expect(staticAutoReport.htmlHandling).toBe("auto-trailing-slash");
+      expect(staticAutoReport.notFoundHandling).toBe("404-page");
+
+      // 2. Static-only edge_worker with html_handling = "none" fails missing_extensionless_html_route
+      const staticNoneDir = join(repoDir, "deploy/static-none");
+      await mkdir(staticNoneDir, { recursive: true });
+      await writeFile(
+        join(staticNoneDir, ".terraform.lock.hcl"),
+        EDGE_V2_LOCKFILE,
+      );
+      await writeFile(
+        join(staticNoneDir, "main.tf"),
+        `
+resource "edge_worker" "site" {
+  name = "demo-site"
+  spec = {
+    compatibility_date = "2026-04-01"
+    assets = {
+      manifest      = { url = var.assets_manifest_url, sha256 = var.assets_manifest_sha256 }
+      html_handling = "none"
+    }
+  }
+}
+`,
+      );
+      await writeFile(
+        join(staticNoneDir, "variables.tf"),
+        `
+variable "assets_manifest_url" { default = "https://cdn.takosumi.com/v2-static/assets-manifest.json" }
+variable "assets_manifest_sha256" { default = "${assetsManifestSha}" }
+`,
+      );
+
+      const staticNoneReport = await checkListingConformance(
+        {
+          id: "tako/static-none",
+          git: "https://github.com/takos-inc/demo.git",
+          path: "deploy/static-none",
+        },
+        {
+          expectedEdgeProviderVersion: "2.0.0",
+          allowedForms: SUPPORTED_EDGE_2_0_0_FORMS,
+          checkStaticHtmlRoutes: true,
+          checkWorkerAssetsGuard: true,
+          fetchImpl: mockFetch,
+          resolveGitRefs: async () => [
+            { ref: "refs/tags/v2.0.0", commit: "5".repeat(40) },
+          ],
+          checkoutSource: async () => ({ repoDir, cleanup: () => {} }),
+        },
+      );
+      expect(staticNoneReport.ok).toBe(false);
+      expect(staticNoneReport.isStaticOnly).toBe(true);
+      expect(staticNoneReport.htmlHandling).toBe("none");
+      expect(staticNoneReport.violations.map((v) => v.code)).toEqual([
+        "missing_extensionless_html_route",
+      ]);
+
+      // 3. Dynamic edge_worker WITHOUT assets.binding = "ASSETS" rejects unguarded env.ASSETS.fetch()
+      const noBindingDir = join(repoDir, "deploy/worker-no-assets-binding");
+      await mkdir(noBindingDir, { recursive: true });
+      await writeFile(
+        join(noBindingDir, ".terraform.lock.hcl"),
+        EDGE_V2_LOCKFILE,
+      );
+      await writeFile(
+        join(noBindingDir, "main.tf"),
+        `
+resource "edge_worker" "app" {
+  name = "demo-app"
+  spec = {
+    compatibility_date = "2026-04-01"
+    code = {
+      manifest = { url = var.worker_manifest_url, sha256 = var.worker_manifest_sha256 }
+    }
+    assets = {
+      manifest = { url = var.assets_manifest_url, sha256 = var.assets_manifest_sha256 }
+    }
+  }
+}
+`,
+      );
+      await writeFile(
+        join(noBindingDir, "variables.tf"),
+        `
+variable "worker_manifest_url" { default = "https://cdn.takosumi.com/v2-worker/worker-manifest.json" }
+variable "worker_manifest_sha256" { default = "${workerManifestSha}" }
+variable "assets_manifest_url" { default = "https://cdn.takosumi.com/v2-static/assets-manifest.json" }
+variable "assets_manifest_sha256" { default = "${assetsManifestSha}" }
+`,
+      );
+      const noBindingReport = await checkListingConformance(
+        {
+          id: "tako/no-binding",
+          git: "https://github.com/takos-inc/demo.git",
+          path: "deploy/worker-no-assets-binding",
+        },
+        {
+          expectedEdgeProviderVersion: "2.0.0",
+          allowedForms: SUPPORTED_EDGE_2_0_0_FORMS,
+          checkStaticHtmlRoutes: true,
+          checkWorkerAssetsGuard: true,
+          fetchImpl: mockFetch,
+          resolveGitRefs: async () => [
+            { ref: "refs/tags/v2.0.0", commit: "5".repeat(40) },
+          ],
+          checkoutSource: async () => ({ repoDir, cleanup: () => {} }),
+        },
+      );
+      expect(noBindingReport.ok).toBe(false);
+      expect(noBindingReport.violations.map((v) => v.code)).toEqual([
+        "unguarded_assets_binding_call",
+      ]);
+
+      // 4. Dynamic edge_worker WITH assets.binding = "ASSETS" allows env.ASSETS.fetch() per Worker/2.0.0 [WRK-4]
+      const withBindingDir = join(repoDir, "deploy/worker-with-assets-binding");
+      await mkdir(withBindingDir, { recursive: true });
+      await writeFile(
+        join(withBindingDir, ".terraform.lock.hcl"),
+        EDGE_V2_LOCKFILE,
+      );
+      await writeFile(
+        join(withBindingDir, "main.tf"),
+        `
+resource "edge_worker" "app" {
+  name = "demo-app"
+  spec = {
+    compatibility_date = "2026-04-01"
+    code = {
+      manifest = { url = var.worker_manifest_url, sha256 = var.worker_manifest_sha256 }
+    }
+    assets = {
+      manifest         = { url = var.assets_manifest_url, sha256 = var.assets_manifest_sha256 }
+      binding          = "ASSETS"
+      run_worker_first = true
+    }
+  }
+}
+`,
+      );
+      await writeFile(
+        join(withBindingDir, "variables.tf"),
+        `
+variable "worker_manifest_url" { default = "https://cdn.takosumi.com/v2-worker/worker-manifest.json" }
+variable "worker_manifest_sha256" { default = "${workerManifestSha}" }
+variable "assets_manifest_url" { default = "https://cdn.takosumi.com/v2-static/assets-manifest.json" }
+variable "assets_manifest_sha256" { default = "${assetsManifestSha}" }
+`,
+      );
+      const withBindingReport = await checkListingConformance(
+        {
+          id: "tako/with-binding",
+          git: "https://github.com/takos-inc/demo.git",
+          path: "deploy/worker-with-assets-binding",
+        },
+        {
+          expectedEdgeProviderVersion: "2.0.0",
+          allowedForms: SUPPORTED_EDGE_2_0_0_FORMS,
+          checkStaticHtmlRoutes: true,
+          checkWorkerAssetsGuard: true,
+          fetchImpl: mockFetch,
+          resolveGitRefs: async () => [
+            { ref: "refs/tags/v2.0.0", commit: "5".repeat(40) },
+          ],
+          checkoutSource: async () => ({ repoDir, cleanup: () => {} }),
+        },
+      );
+      expect(withBindingReport.ok).toBe(true);
+      expect(withBindingReport.violations).toEqual([]);
+    }));
+
+  test("enforces 2048 file cap for Edge 2.0.0 while keeping 512 for Edge 1.0.1 and validates v2 moduleType/mediaType", async () => {
+    const fileBody = "ok";
+    const fileSha = sha256(fileBody);
+    const makeAssetsManifest = (count: number): string =>
+      JSON.stringify({
+        files: Array.from({ length: count }, (_, idx) => ({
+          path: `a/${idx}.txt`,
+          url: `https://cdn.takosumi.com/cap/${idx}.txt`,
+          sha256: fileSha,
+          mediaType: "text/plain",
+        })),
+      });
+
+    const m513 = makeAssetsManifest(513);
+    const m2048 = makeAssetsManifest(2048);
+    const m2049 = makeAssetsManifest(2049);
+    const wasmBytes = "wasm";
+    const esmBytes =
+      "export default { fetch() { return new Response('ok'); } };";
+    const sqlBytes = "CREATE TABLE t (id INTEGER PRIMARY KEY);";
+    const v2WorkerWithWasm = JSON.stringify({
+      entrypoint: "worker.js",
+      files: [
+        {
+          path: "worker.js",
+          url: "https://cdn.takosumi.com/v2-mod/worker.js",
+          sha256: sha256(esmBytes),
+          moduleType: "esm",
+        },
+        {
+          path: "helper.wasm",
+          url: "https://cdn.takosumi.com/v2-mod/helper.wasm",
+          sha256: sha256(wasmBytes),
+          moduleType: "wasm",
+        },
+      ],
+    });
+    const v2WorkerBadModuleType = JSON.stringify({
+      entrypoint: "worker.js",
+      files: [
+        {
+          path: "worker.js",
+          url: "https://cdn.takosumi.com/v2-mod/worker.js",
+          sha256: sha256(esmBytes),
+          moduleType: "cjs",
+        },
+      ],
+    });
+    const v2SchemaNoMediaType = JSON.stringify({
+      files: [
+        {
+          path: "0001_init.sql",
+          url: "https://cdn.takosumi.com/v2-mod/0001_init.sql",
+          sha256: sha256(sqlBytes),
+        },
+      ],
+    });
+
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.endsWith("m513.json")) return new Response(m513, { status: 200 });
+      if (u.endsWith("m2048.json")) return new Response(m2048, { status: 200 });
+      if (u.endsWith("m2049.json")) return new Response(m2049, { status: 200 });
+      if (u.endsWith("v2-worker-ok.json"))
+        return new Response(v2WorkerWithWasm, { status: 200 });
+      if (u.endsWith("v2-worker-bad.json"))
+        return new Response(v2WorkerBadModuleType, { status: 200 });
+      if (u.endsWith("v2-schema.json"))
+        return new Response(v2SchemaNoMediaType, { status: 200 });
+      if (u.endsWith("worker.js"))
+        return new Response(esmBytes, { status: 200 });
+      if (u.endsWith("helper.wasm"))
+        return new Response(wasmBytes, { status: 200 });
+      if (u.endsWith("0001_init.sql"))
+        return new Response(sqlBytes, { status: 200 });
+      return new Response(fileBody, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    // 513 files rejected under 1.0.1, accepted under 2.0.0
+    const v1OverCap = await verifyArtifactManifests(
+      [
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/cap/m513.json",
+          sha256: sha256(m513),
+        },
+      ],
+      mockFetch,
+      32,
+      {},
+      { edgeVersion: "1.0.1" },
+    );
+    expect(v1OverCap.violations.map((v) => v.code)).toEqual([
+      "artifact_manifest_too_many_files",
+    ]);
+
+    const v2UnderCap = await verifyArtifactManifests(
+      [
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/cap/m513.json",
+          sha256: sha256(m513),
+        },
+      ],
+      mockFetch,
+      32,
+      {},
+      { edgeVersion: "2.0.0" },
+    );
+    expect(v2UnderCap.violations).toEqual([]);
+    expect(v2UnderCap.manifests[0]?.files).toHaveLength(513);
+
+    // 2048 passes under 2.0.0; 2049 fails under 2.0.0
+    const v2AtCap = await verifyArtifactManifests(
+      [
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/cap/m2048.json",
+          sha256: sha256(m2048),
+        },
+      ],
+      mockFetch,
+      64,
+      {},
+      { edgeVersion: "2.0.0" },
+    );
+    expect(v2AtCap.violations).toEqual([]);
+    expect(v2AtCap.manifests[0]?.files).toHaveLength(2048);
+
+    const v2OverCap = await verifyArtifactManifests(
+      [
+        {
+          kind: "assets",
+          url: "https://cdn.takosumi.com/cap/m2049.json",
+          sha256: sha256(m2049),
+        },
+      ],
+      mockFetch,
+      32,
+      {},
+      { edgeVersion: "2.0.0" },
+    );
+    expect(v2OverCap.violations.map((v) => v.code)).toEqual([
+      "artifact_manifest_too_many_files",
+    ]);
+
+    // Worker/2.0.0 code manifest (no mediaType, moduleType esm/wasm) and SQLiteMigration/2.0.0 schema manifest (no mediaType) pass
+    const v2ManifestsOk = await verifyArtifactManifests(
+      [
+        {
+          kind: "worker",
+          url: "https://cdn.takosumi.com/v2-mod/v2-worker-ok.json",
+          sha256: sha256(v2WorkerWithWasm),
+        },
+        {
+          kind: "schema",
+          url: "https://cdn.takosumi.com/v2-mod/v2-schema.json",
+          sha256: sha256(v2SchemaNoMediaType),
+        },
+      ],
+      mockFetch,
+      8,
+      {},
+      { edgeVersion: "2.0.0" },
+    );
+    expect(v2ManifestsOk.violations).toEqual([]);
+
+    // Invalid moduleType rejected fail-closed
+    const v2BadModType = await verifyArtifactManifests(
+      [
+        {
+          kind: "worker",
+          url: "https://cdn.takosumi.com/v2-mod/v2-worker-bad.json",
+          sha256: sha256(v2WorkerBadModuleType),
+        },
+      ],
+      mockFetch,
+      8,
+      {},
+      { edgeVersion: "2.0.0" },
+    );
+    expect(v2BadModType.violations.map((v) => v.code)).toContain(
+      "artifact_file_invalid_module_type",
+    );
+  });
+
+  test("Edge 2.0.0: resolveHclObjectExpr resolves spec = merge(...), locals, parens, and ternaries", async () => {
+    const locals = new Map<string, string>([
+      [
+        "base_spec",
+        `{
+          compatibility_date = "2026-04-01"
+          assets = local.assets_cfg
+        }`,
+      ],
+      [
+        "assets_cfg",
+        `merge(
+          {
+            manifest           = { url = var.assets_manifest_url, sha256 = var.assets_manifest_sha256 }
+            html_handling      = "none"
+            not_found_handling = "single-page-application"
+          },
+          { binding = "ASSETS", run_worker_first = true }
+        )`,
+      ],
+    ]);
+
+    const merged = resolveHclObjectExpr(
+      `(merge(local.base_spec, var.enable_code ? { code = { manifest = { url = var.worker_manifest_url, sha256 = var.worker_manifest_sha256 } } } : {}))`,
+      locals,
+    );
+    expect(merged).not.toBeNull();
+    expect(merged?.get("compatibility_date")).toBe('"2026-04-01"');
+    expect(merged?.has("code")).toBe(true);
+    expect(merged?.has("assets")).toBe(true);
+
+    const resolvedAssets = resolveHclObjectExpr(merged?.get("assets"), locals);
+    expect(resolvedAssets?.get("binding")).toBe('"ASSETS"');
+    expect(resolvedAssets?.get("html_handling")).toBe('"none"');
+    expect(resolvedAssets?.get("not_found_handling")).toBe(
+      '"single-page-application"',
+    );
+
+    const dir = await mkdtemp(join(tmpdir(), "merge-spec-"));
+    try {
+      const modDir = join(dir, "deploy", "takoform-edge-v2");
+      await mkdir(modDir, { recursive: true });
+      await writeFile(
+        join(modDir, ".terraform.lock.hcl"),
+        `provider "registry.opentofu.org/takos-inc/edge" {\n  version = "2.0.0"\n}\n`,
+      );
+      await writeFile(
+        join(modDir, "variables.tf"),
+        `
+variable "worker_manifest_url" {
+  default = "https://cdn.takosumi.com/merge/worker-manifest.json"
+}
+variable "worker_manifest_sha256" {
+  default = "1111111111111111111111111111111111111111111111111111111111111111"
+}
+variable "assets_manifest_url" {
+  default = "https://cdn.takosumi.com/merge/assets-manifest.json"
+}
+variable "assets_manifest_sha256" {
+  default = "2222222222222222222222222222222222222222222222222222222222222222"
+}
+`,
+      );
+      await writeFile(
+        join(modDir, "main.tf"),
+        `
+terraform {
+  required_providers {
+    edge = {
+      source  = "registry.opentofu.org/takos-inc/edge"
+      version = "~> 2.0"
+    }
+  }
+}
+
+locals {
+  base_spec = {
+    compatibility_date = "2026-04-01"
+    assets = {
+      manifest           = { url = var.assets_manifest_url, sha256 = var.assets_manifest_sha256 }
+      binding            = "ASSETS"
+      run_worker_first   = true
+      html_handling      = "auto-trailing-slash"
+      not_found_handling = "single-page-application"
+    }
+  }
+}
+
+resource "edge_worker" "app" {
+  name = "merged-app"
+  spec = merge(local.base_spec, {
+    code = {
+      manifest = { url = var.worker_manifest_url, sha256 = var.worker_manifest_sha256 }
+    }
+  })
+}
+`,
+      );
+
+      const audit = await auditModuleDirectory(dir, "deploy/takoform-edge-v2", {
+        expectedEdgeProviderVersion: "2.0.0",
+        allowedForms: SUPPORTED_EDGE_FORMS_BY_VERSION["2.0.0"],
+      });
+      expect(audit.violations).toEqual([]);
+      expect(audit.isStaticOnly).toBe(false);
+      expect(audit.hasDeclaredAssetsBinding).toBe(true);
+      expect(audit.htmlHandling).toBe("auto-trailing-slash");
+      expect(audit.notFoundHandling).toBe("single-page-application");
+      expect(audit.artifactPins.map((p) => p.kind).sort()).toEqual([
+        "assets",
+        "worker",
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

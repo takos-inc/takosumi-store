@@ -306,24 +306,24 @@ export function migrationConfigSource(source, migrationsDirectory) {
       "migration directory for the private config must be absolute",
     );
   }
-  const matches = [
-    ...source.matchAll(/^\s*migrations_dir\s*=\s*["'][^"']*["']\s*$/gmu),
-  ];
-  if (matches.length !== 1) {
+  const assignment =
+    /^([ \t]*migrations_dir[ \t]*=[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*')(?=[ \t]*\r?$)/gmu;
+  if ([...source.matchAll(assignment)].length !== 1) {
     throw new Error(
       "realized config must contain exactly one DB migrations_dir",
     );
   }
-  const replacement = `$1${JSON.stringify(migrationsDirectory)}`;
+  // A previously realized absolute path can already be the desired value.
   const adjusted = source.replace(
-    /(^\s*migrations_dir\s*=\s*)(["'][^"']*["'])/mu,
-    replacement,
+    assignment,
+    (_, prefix) => prefix + JSON.stringify(migrationsDirectory),
   );
-  if (adjusted === source) {
-    throw new Error(
-      "realized config must declare migrations_dir for the DB binding",
-    );
-  }
+  const databases = Bun.TOML.parse(adjusted).d1_databases;
+  const targets = Array.isArray(databases)
+    ? databases.filter((db) => db?.binding === "DB")
+    : [];
+  if (targets.length !== 1 || targets[0].migrations_dir !== migrationsDirectory)
+    throw new Error("migration directory must belong to the DB binding");
   return adjusted;
 }
 

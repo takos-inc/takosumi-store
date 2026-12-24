@@ -2,6 +2,16 @@
 
 This repository is the release authority for its Worker and D1 schema. `takos-control` holds cross-repository policy and contract checks only; it owns no Store credentials or production configuration. Self-host deployment is a separate authority.
 
+## Shared staging code and web assets
+
+For a routine staging update, set `TAKOSUMI_STORE_WRANGLER_CONFIG` and
+`TAKOSUMI_STORE_PUBLIC_ORIGIN` to the realized staging config and its origin.
+Run `bun run deploy -- takosumi-store-staging-code`. This checks the live
+tables and indexes, runs the Store checks, publishes the bundle and assets,
+and verifies health, discovery and recommended listings. It refuses production.
+It does not migrate D1 or certify the migration history. Reconcile any ledger
+differences separately before a schema release.
+
 ## Worker Release (`takosumi-store-worker`)
 
 ```bash

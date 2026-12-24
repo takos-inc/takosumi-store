@@ -11,17 +11,20 @@
  *    with no path traversal or symlinks).
  * 3. `.well-known/takosumi.json` (when present) `outputName` and `originOutput`
  *    references match declared non-sensitive, non-ephemeral `output` blocks.
- * 4. Rotatable Edge 1.0.0 resources (`edge_worker_bundle`,
+ * 4. Under Edge 1.0.1, rotatable Edge 1.0.0 resources (`edge_worker_bundle`,
  *    `edge_static_asset_bundle`, `edge_worker_version`,
  *    `edge_sqlite_migration_set`, `edge_sqlite_migration_application`) declare
  *    direct child `lifecycle { create_before_destroy = true }` blocks and
- *    content-addressed names, and no module file calls volatile drift-inducing
- *    functions (`timestamp()`, `uuid()`, `plantimestamp()`).
+ *    content-addressed names. Under Edge 2.0.0, `edge_worker` and
+ *    `edge_sqlite_migration` update in place without rotation. Under both
+ *    versions, no module file calls volatile drift-inducing functions
+ *    (`timestamp()`, `uuid()`, `plantimestamp()`).
  * 5. Declared `worker_manifest_url` / `assets_manifest_url` /
  *    `schema_manifest_url` defaults and every file referenced inside those
  *    manifests are reachable over direct HTTP 200 (`redirect: "manual"`,
  *    `accept-encoding: identity`, zero redirects) with exact SHA-256 digest
- *    agreement and Takoserver v2.0.0 size/count bounds.
+ *    agreement and Takoserver size/count bounds (`512` files for Edge 1.0.1,
+ *    `2048` files for Edge 2.0.0).
  */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -38,6 +41,7 @@ import {
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import ts from "typescript";
 import type { ListingsPageV2 } from "../spec/v2/api.ts";
 
 export const ROTATABLE_EDGE_RESOURCE_TYPES = new Set([
@@ -49,14 +53,124 @@ export const ROTATABLE_EDGE_RESOURCE_TYPES = new Set([
 ]);
 
 export const FETCH_TIMEOUT_MS = 15_000;
+export const DEFAULT_LISTING_CONCURRENCY = 4;
 export const DEFAULT_ARTIFACT_CONCURRENCY = 10;
 export const DEFAULT_ARTIFACT_MAX_RETRIES = 2;
 export const DEFAULT_ARTIFACT_RETRY_DELAY_MS = 250;
+export const DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION = "2.0.0";
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
 export const MAX_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_AGGREGATE_MANIFEST_BYTES = 128 * 1024 * 1024;
 export const MAX_MANIFEST_FILES = 512;
+export const MAX_EDGE_V2_MANIFEST_FILES = 2048;
 export const MAX_STORE_PAGE_BYTES = 4 * 1024 * 1024;
+const MAX_CHILD_MODULE_DEPTH = 4;
+
+const VALID_WORKER_MODULE_TYPES = new Set([
+  "esm",
+  "wasm",
+  "json",
+  "text",
+  "data",
+]);
+
+const STATIC_HTML_HANDLING_AUTO_MODES = new Set([
+  "auto-trailing-slash",
+  "drop-trailing-slash",
+  "force-trailing-slash",
+]);
+
+export const EDGE_RESOURCE_TO_FORM: Readonly<Record<string, string>> =
+  Object.freeze({
+    edge_module_worker: "ModuleWorker/1.0.0",
+    edge_worker_bundle: "WorkerBundle/1.0.0",
+    edge_static_asset_bundle: "StaticAssetBundle/1.0.0",
+    edge_worker_version: "WorkerVersion/1.0.0",
+    edge_worker_deployment: "WorkerDeployment/1.0.0",
+    edge_worker_endpoint: "WorkerEndpoint/1.0.0",
+    edge_worker_custom_domain: "WorkerCustomDomain/1.0.0",
+    edge_kv_namespace: "EdgeKVNamespace/1.0.0",
+    edge_object_bucket: "ObjectBucket/1.0.0",
+    edge_sqlite_database: "SQLiteDatabase/1.0.0",
+    edge_sqlite_migration_set: "SQLiteMigrationSet/1.0.0",
+    edge_sqlite_migration_application: "SQLiteMigrationApplication/1.0.0",
+    edge_at_least_once_queue: "AtLeastOnceQueue/1.0.0",
+    edge_queue_consumer: "QueueConsumer/1.0.0",
+    edge_worker_cron_trigger: "WorkerCronTrigger/1.0.0",
+    edge_durable_workflow: "DurableWorkflow/1.0.0",
+    edge_actor_namespace: "ActorNamespace/1.0.0",
+    edge_container: "Container/1.0.0",
+    edge_container_service: "ContainerService/1.0.0",
+    edge_container_image: "ContainerImage/1.0.0",
+    edge_container_deployment: "ContainerDeployment/1.0.0",
+  });
+
+export const EDGE_V2_RESOURCE_TO_FORM: Readonly<Record<string, string>> =
+  Object.freeze({
+    edge_worker: "Worker/2.0.0",
+    edge_custom_domain: "CustomDomain/2.0.0",
+    edge_sqlite_database: "SQLiteDatabase/2.0.0",
+    edge_sqlite_migration: "SQLiteMigration/2.0.0",
+    edge_kv_namespace: "KVNamespace/2.0.0",
+    edge_object_bucket: "ObjectBucket/2.0.0",
+    edge_queue: "Queue/2.0.0",
+    edge_queue_consumer: "QueueConsumer/2.0.0",
+    edge_cron_trigger: "CronTrigger/2.0.0",
+    edge_actor_namespace: "ActorNamespace/2.0.0",
+    edge_container: "Container/2.0.0",
+  });
+
+export const SUPPORTED_EDGE_1_0_1_FORMS: ReadonlySet<string> = new Set([
+  "ModuleWorker/1.0.0",
+  "WorkerBundle/1.0.0",
+  "StaticAssetBundle/1.0.0",
+  "WorkerVersion/1.0.0",
+  "WorkerDeployment/1.0.0",
+  "WorkerEndpoint/1.0.0",
+  "EdgeKVNamespace/1.0.0",
+  "ObjectBucket/1.0.0",
+  "SQLiteDatabase/1.0.0",
+  "SQLiteMigrationSet/1.0.0",
+  "SQLiteMigrationApplication/1.0.0",
+  "AtLeastOnceQueue/1.0.0",
+  "QueueConsumer/1.0.0",
+  "WorkerCronTrigger/1.0.0",
+  "DurableWorkflow/1.0.0",
+  "ActorNamespace/1.0.0",
+]);
+
+export const SUPPORTED_EDGE_2_0_0_FORMS: ReadonlySet<string> = new Set(
+  Object.values(EDGE_V2_RESOURCE_TO_FORM),
+);
+
+export const SUPPORTED_EDGE_FORMS_BY_VERSION: Readonly<
+  Record<string, ReadonlySet<string>>
+> = Object.freeze({
+  "1.0.1": SUPPORTED_EDGE_1_0_1_FORMS,
+  [DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION]: SUPPORTED_EDGE_2_0_0_FORMS,
+});
+
+export function isEdgeV2Version(version: string | null | undefined): boolean {
+  if (!version) return false;
+  const major = Number(version.split(".", 1)[0]);
+  return Number.isSafeInteger(major) && major >= 2;
+}
+
+export function edgeResourceToFormMap(
+  edgeVersion?: string | null,
+): Readonly<Record<string, string>> {
+  return isEdgeV2Version(edgeVersion)
+    ? EDGE_V2_RESOURCE_TO_FORM
+    : EDGE_RESOURCE_TO_FORM;
+}
+
+export function maxManifestFilesForEdgeVersion(
+  edgeVersion?: string | null,
+): number {
+  return isEdgeV2Version(edgeVersion)
+    ? MAX_EDGE_V2_MANIFEST_FILES
+    : MAX_MANIFEST_FILES;
+}
 
 const VOLATILE_CALL_PATTERN = /\b(timestamp|uuid|plantimestamp)\s*\(/gu;
 const CONTENT_HASH_CALL_PATTERN =
@@ -141,7 +255,13 @@ export interface ListingConformanceReport {
   readonly ok: boolean;
   readonly tfFileCount: number;
   readonly hasLockfile: boolean;
+  readonly edgeProviderVersion: string | null;
   readonly hasTakosumiManifest: boolean;
+  readonly isStaticOnly: boolean;
+  readonly htmlHandling?: string | null;
+  readonly notFoundHandling: string | null;
+  readonly declaredResources: readonly string[];
+  readonly declaredForms: readonly string[];
   readonly rotatableResources: readonly string[];
   readonly manifests: readonly VerifiedArtifactManifest[];
   readonly violations: readonly ConformanceViolation[];
@@ -169,6 +289,21 @@ export interface ArtifactVerificationLimits {
   readonly retryDelayMs?: number;
 }
 
+export interface AuditModuleOptions {
+  readonly expectedEdgeProviderVersion?: string;
+  readonly allowedForms?: ReadonlySet<string>;
+}
+
+export interface ArtifactInspectionOptions {
+  readonly checkWorkerAssetsGuard?: boolean;
+  readonly checkStaticHtmlRoutes?: boolean;
+  readonly isStaticOnly?: boolean;
+  readonly htmlHandling?: string | null;
+  readonly notFoundHandling?: string | null;
+  readonly hasDeclaredAssetsBinding?: boolean;
+  readonly edgeVersion?: string | null;
+}
+
 export interface ConformanceDependencies {
   readonly resolveGitRefs?: (
     gitUrl: string,
@@ -178,9 +313,16 @@ export interface ConformanceDependencies {
     resolvedRef: string,
     resolvedCommit: string,
   ) => Promise<{ readonly repoDir: string; readonly cleanup: () => void }>;
+  readonly auditModule?: typeof auditModuleDirectory;
   readonly fetchImpl?: typeof fetch;
+  readonly listingConcurrency?: number;
   readonly artifactConcurrency?: number;
   readonly artifactLimits?: ArtifactVerificationLimits;
+  readonly expectedEdgeProviderVersion?: string;
+  readonly allowedForms?: ReadonlySet<string>;
+  readonly checkWorkerAssetsGuard?: boolean;
+  readonly checkStaticHtmlRoutes?: boolean;
+  readonly includeInDevelopment?: boolean;
 }
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -1235,7 +1377,7 @@ function readBalancedBlock(
   throw new Error("unbalanced HCL block");
 }
 
-type HclBlockItem =
+export type HclBlockItem =
   | {
       readonly kind: "block";
       readonly type: string;
@@ -1250,7 +1392,7 @@ type HclBlockItem =
 
 const IDENT_STICKY = /[A-Za-z_][A-Za-z0-9_-]*/uy;
 
-function parseHclStringLiteral(expr: string | undefined): string | null {
+export function parseHclStringLiteral(expr: string | undefined): string | null {
   if (!expr) return null;
   const trimmed = expr.trim();
   if (
@@ -1303,7 +1445,7 @@ function parseHclStringLiteral(expr: string | undefined): string | null {
  * Parses direct child blocks and top-level attribute assignments inside an
  * already-comment-stripped HCL file or block body in linear time.
  */
-function scanHclBlockItems(cleanSource: string): HclBlockItem[] {
+export function scanHclBlockItems(cleanSource: string): HclBlockItem[] {
   const items: HclBlockItem[] = [];
   let i = 0;
 
@@ -1448,6 +1590,319 @@ export function parseHclAssignments(blockBody: string): Map<string, string> {
 }
 
 /**
+ * Parses top-level `key = <expr>` or `"key" = <expr>` entries inside an HCL
+ * object literal (`{ ... }`), supporting both newline-delimited and
+ * comma-delimited entries while ignoring nested blocks, strings, and heredocs.
+ */
+export function parseHclObjectAttributes(
+  rawExpr: string | undefined,
+): Map<string, string> | null {
+  if (!rawExpr) return null;
+  const clean = stripHclComments(rawExpr).trim();
+  if (!clean.startsWith("{")) return null;
+  let body: string;
+  let endIndex: number;
+  try {
+    ({ body, endIndex } = readBalancedBlock(clean, 0));
+  } catch {
+    return null;
+  }
+  if (endIndex !== clean.length - 1) return null;
+
+  const attrs = new Map<string, string>();
+  let i = 0;
+
+  while (i < body.length) {
+    while (i < body.length && (/\s/u.test(body[i]!) || body[i] === ",")) {
+      i += 1;
+    }
+    if (i >= body.length) break;
+
+    let key: string | null = null;
+    if (body[i] === '"') {
+      const start = i;
+      i += 1;
+      let escaped = false;
+      while (i < body.length) {
+        const ch = body[i]!;
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      key = parseHclStringLiteral(body.slice(start, i));
+    } else {
+      IDENT_STICKY.lastIndex = i;
+      const identMatch = IDENT_STICKY.exec(body);
+      if (identMatch) {
+        key = identMatch[0];
+        i += key.length;
+      }
+    }
+
+    if (key === null) {
+      const nl = body.indexOf("\n", i);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
+
+    while (i < body.length && (body[i] === " " || body[i] === "\t")) i += 1;
+    if ((body[i] !== "=" || body[i + 1] === "=") && body[i] !== ":") {
+      const nl = body.indexOf("\n", i);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
+    i += 1;
+    while (i < body.length && (body[i] === " " || body[i] === "\t")) i += 1;
+
+    const exprStart = i;
+    const stack: HclLexState[] = [{ kind: "code" }];
+    let brace = 0;
+    let paren = 0;
+    let bracket = 0;
+    while (i < body.length) {
+      const stepped = stepHclLexStack(body, i, stack);
+      if (stepped !== null) {
+        i = stepped;
+        continue;
+      }
+      const ch = body[i]!;
+      if (ch === "{") brace += 1;
+      else if (ch === "}") {
+        if (brace === 0 && paren === 0 && bracket === 0) break;
+        brace -= 1;
+      } else if (ch === "(") paren += 1;
+      else if (ch === ")") paren = Math.max(0, paren - 1);
+      else if (ch === "[") bracket += 1;
+      else if (ch === "]") bracket = Math.max(0, bracket - 1);
+      else if (
+        (ch === "\n" || ch === ",") &&
+        brace === 0 &&
+        paren === 0 &&
+        bracket === 0
+      ) {
+        break;
+      }
+      i += 1;
+    }
+
+    attrs.set(key, body.slice(exprStart, i).trim());
+    if (i < body.length && (body[i] === "\n" || body[i] === ",")) {
+      i += 1;
+    }
+  }
+
+  return attrs;
+}
+
+function splitTopLevelHclArgs(inner: string): string[] {
+  const args: string[] = [];
+  const stack: HclLexState[] = [{ kind: "code" }];
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  let start = 0;
+  let i = 0;
+
+  while (i < inner.length) {
+    const stepped = stepHclLexStack(inner, i, stack);
+    if (stepped !== null) {
+      i = stepped;
+      continue;
+    }
+    const ch = inner[i]!;
+    if (ch === "{") brace += 1;
+    else if (ch === "}") brace = Math.max(0, brace - 1);
+    else if (ch === "(") paren += 1;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+    else if (ch === "," && brace === 0 && paren === 0 && bracket === 0) {
+      const part = inner.slice(start, i).trim();
+      if (part) args.push(part);
+      start = i + 1;
+    }
+    i += 1;
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) args.push(tail);
+  return args;
+}
+
+function splitTopLevelHclTernary(
+  expr: string,
+): { readonly thenExpr: string; readonly elseExpr: string } | null {
+  const stack: HclLexState[] = [{ kind: "code" }];
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  let questionIndex = -1;
+  let nestedQuestions = 0;
+  let i = 0;
+
+  while (i < expr.length) {
+    const stepped = stepHclLexStack(expr, i, stack);
+    if (stepped !== null) {
+      i = stepped;
+      continue;
+    }
+    const ch = expr[i]!;
+    if (ch === "{") brace += 1;
+    else if (ch === "}") brace = Math.max(0, brace - 1);
+    else if (ch === "(") paren += 1;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+    else if (brace === 0 && paren === 0 && bracket === 0) {
+      if (ch === "?") {
+        if (questionIndex === -1) questionIndex = i;
+        else nestedQuestions += 1;
+      } else if (ch === ":" && questionIndex !== -1) {
+        if (nestedQuestions === 0) {
+          const thenExpr = expr.slice(questionIndex + 1, i).trim();
+          const elseExpr = expr.slice(i + 1).trim();
+          if (thenExpr && elseExpr) return { thenExpr, elseExpr };
+          return null;
+        }
+        nestedQuestions -= 1;
+      }
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function unwrapOuterParens(expr: string): string {
+  let current = expr.trim();
+  while (current.startsWith("(") && current.endsWith(")")) {
+    const stack: HclLexState[] = [{ kind: "code" }];
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < current.length; i += 1) {
+      const stepped = stepHclLexStack(current, i, stack);
+      if (stepped !== null) {
+        i = stepped - 1;
+        continue;
+      }
+      const ch = current[i]!;
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0 && i < current.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+function readBalancedParenCall(expr: string, fnName: string): string | null {
+  const prefixMatch = new RegExp(`^${fnName}\\s*\\(`, "u").exec(expr);
+  if (!prefixMatch) return null;
+  const openIndex = prefixMatch[0].length - 1;
+  const stack: HclLexState[] = [{ kind: "code" }];
+  let depth = 0;
+  for (let i = openIndex; i < expr.length; i += 1) {
+    const stepped = stepHclLexStack(expr, i, stack);
+    if (stepped !== null) {
+      i = stepped - 1;
+      continue;
+    }
+    const ch = expr[i]!;
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        if (i !== expr.length - 1) return null;
+        return expr.slice(openIndex + 1, i);
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveHclObjectExpr(
+  expr: string | undefined,
+  locals: ReadonlyMap<string, string>,
+  visited = new Set<string>(),
+  options: { readonly strict?: boolean } = {},
+): Map<string, string> | null {
+  if (!expr) return null;
+  const clean = unwrapOuterParens(stripHclComments(expr).trim());
+  if (!clean) return null;
+
+  const localMatch = /^local\.([A-Za-z_][A-Za-z0-9_-]*)$/u.exec(clean);
+  if (localMatch) {
+    const name = localMatch[1]!;
+    if (visited.has(name)) return null;
+    const nextVisited = new Set(visited);
+    nextVisited.add(name);
+    return resolveHclObjectExpr(locals.get(name), locals, nextVisited, options);
+  }
+
+  const mergeInner = readBalancedParenCall(clean, "merge");
+  if (mergeInner !== null) {
+    const args = splitTopLevelHclArgs(mergeInner);
+    if (options.strict && args.length === 0) return null;
+    const merged = new Map<string, string>();
+    let resolvedAny = false;
+    for (const arg of args) {
+      const part = resolveHclObjectExpr(arg, locals, visited, options);
+      if (!part) {
+        if (options.strict) return null;
+        continue;
+      }
+      resolvedAny = true;
+      for (const [k, v] of part) {
+        merged.set(k, v);
+      }
+    }
+    return resolvedAny ? merged : null;
+  }
+
+  const ternary = splitTopLevelHclTernary(clean);
+  if (ternary) {
+    const thenAttrs = resolveHclObjectExpr(
+      ternary.thenExpr,
+      locals,
+      visited,
+      options,
+    );
+    const elseAttrs = resolveHclObjectExpr(
+      ternary.elseExpr,
+      locals,
+      visited,
+      options,
+    );
+    if (options.strict && (!thenAttrs || !elseAttrs)) return null;
+    if (!thenAttrs && !elseAttrs) return null;
+    const combined = new Map<string, string>();
+    if (elseAttrs) {
+      for (const [k, v] of elseAttrs) combined.set(k, v);
+    }
+    if (thenAttrs) {
+      for (const [k, v] of thenAttrs) {
+        if (v !== "null" || !combined.has(k)) {
+          combined.set(k, v);
+        }
+      }
+    }
+    return combined;
+  }
+
+  return parseHclObjectAttributes(clean);
+}
+
+/**
  * Extracts ONLY direct child `lifecycle { ... }` blocks from a `resource`
  * block body (ignoring strings, heredocs, comments, and other nested blocks).
  */
@@ -1484,6 +1939,12 @@ interface ParsedVariable {
   readonly defaultString: string | null;
 }
 
+interface ParsedModuleCall {
+  readonly name: string;
+  readonly source: string | null;
+  readonly file: string;
+}
+
 function parseTopLevelHcl(
   files: readonly { readonly file: string; readonly source: string }[],
 ): {
@@ -1491,11 +1952,13 @@ function parseTopLevelHcl(
   readonly outputs: Map<string, ParsedOutput>;
   readonly variables: Map<string, ParsedVariable>;
   readonly locals: Map<string, string>;
+  readonly modules: ParsedModuleCall[];
 } {
   const resources: ParsedResource[] = [];
   const outputs = new Map<string, ParsedOutput>();
   const variables = new Map<string, ParsedVariable>();
   const locals = new Map<string, string>();
+  const modules: ParsedModuleCall[] = [];
 
   for (const { file, source } of files) {
     const clean = stripHclComments(source);
@@ -1507,6 +1970,16 @@ function parseTopLevelHcl(
           type: item.labels[0]!,
           name: item.labels[1]!,
           body: item.body,
+          file,
+        });
+        continue;
+      }
+
+      if (item.type === "module" && item.labels.length === 1) {
+        const attrs = parseHclAssignments(item.body);
+        modules.push({
+          name: item.labels[0]!,
+          source: parseHclStringLiteral(attrs.get("source")),
           file,
         });
         continue;
@@ -1540,7 +2013,882 @@ function parseTopLevelHcl(
       }
     }
   }
-  return { resources, outputs, variables, locals };
+  return { resources, outputs, variables, locals, modules };
+}
+
+const LOCKFILE_SEMVER_PATTERN =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+const LOCKFILE_ALLOWED_ATTRIBUTES = new Set([
+  "version",
+  "constraints",
+  "hashes",
+]);
+
+function isTakosEdgeProviderAddress(address: string): boolean {
+  const normalized = address.toLowerCase();
+  return (
+    normalized === "takos-inc/edge" || normalized.endsWith("/takos-inc/edge")
+  );
+}
+
+/**
+ * Strictly parses OpenTofu/Terraform `.terraform.lock.hcl` files.
+ *
+ * Fail-closed rules:
+ * - Top-level may contain ONLY comments/whitespace and `provider "<address>" { ... }` blocks.
+ * - Rejects unknown block types, label count mismatches, unquoted labels,
+ *   malformed tokens/lines, unclosed block comments/strings/lists/blocks,
+ *   nested blocks inside `provider`, duplicate/unknown attributes, non-string
+ *   or non-SemVer `version`, duplicate provider addresses (case-insensitive),
+ *   and multiple `takos-inc/edge` entries across registries.
+ */
+export function parseLockfileProviders(
+  lockfileSource: string,
+): ReadonlyMap<string, string> {
+  const src = lockfileSource;
+  const len = src.length;
+  let pos = 0;
+
+  const skipBlockComment = (): void => {
+    pos += 2; // skip /*
+    while (pos < len) {
+      if (src[pos] === "*" && src[pos + 1] === "/") {
+        pos += 2;
+        return;
+      }
+      pos += 1;
+    }
+    throw new Error(
+      "unterminated /* ... */ block comment in .terraform.lock.hcl",
+    );
+  };
+
+  const skipWsAndComments = (): void => {
+    while (pos < len) {
+      const ch = src[pos]!;
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+        pos += 1;
+        continue;
+      }
+      if (ch === "#" || (ch === "/" && src[pos + 1] === "/")) {
+        while (pos < len && src[pos] !== "\n") pos += 1;
+        continue;
+      }
+      if (ch === "/" && src[pos + 1] === "*") {
+        skipBlockComment();
+        continue;
+      }
+      break;
+    }
+  };
+
+  const skipHorizontalWsAndComments = (): boolean => {
+    let sawNewline = false;
+    while (pos < len) {
+      const ch = src[pos]!;
+      if (ch === " " || ch === "\t" || ch === "\r") {
+        pos += 1;
+        continue;
+      }
+      if (ch === "#" || (ch === "/" && src[pos + 1] === "/")) {
+        while (pos < len && src[pos] !== "\n") pos += 1;
+        continue;
+      }
+      if (ch === "/" && src[pos + 1] === "*") {
+        const start = pos;
+        skipBlockComment();
+        if (src.slice(start, pos).includes("\n")) {
+          sawNewline = true;
+        }
+        continue;
+      }
+      break;
+    }
+    return sawNewline;
+  };
+
+  const readIdent = (): string | null => {
+    IDENT_STICKY.lastIndex = pos;
+    const match = IDENT_STICKY.exec(src);
+    if (!match) return null;
+    pos += match[0].length;
+    return match[0];
+  };
+
+  const readQuotedString = (context: string): string => {
+    if (src[pos] !== '"') {
+      throw new Error(`expected quoted string for ${context} at offset ${pos}`);
+    }
+    pos += 1;
+    let out = "";
+    while (pos < len) {
+      const ch = src[pos]!;
+      if (ch === "\n" || ch === "\r") {
+        throw new Error(`unterminated string literal in ${context}`);
+      }
+      if (ch === '"') {
+        pos += 1;
+        return out;
+      }
+      if (ch === "\\") {
+        const next = src[pos + 1];
+        if (next === undefined) {
+          throw new Error(`unterminated escape sequence in ${context}`);
+        }
+        if (next === '"') {
+          out += '"';
+          pos += 2;
+        } else if (next === "\\") {
+          out += "\\";
+          pos += 2;
+        } else if (next === "n") {
+          out += "\n";
+          pos += 2;
+        } else if (next === "r") {
+          out += "\r";
+          pos += 2;
+        } else if (next === "t") {
+          out += "\t";
+          pos += 2;
+        } else if (
+          next === "u" &&
+          /^[0-9a-fA-F]{4}$/u.test(src.slice(pos + 2, pos + 6))
+        ) {
+          out += String.fromCharCode(
+            Number.parseInt(src.slice(pos + 2, pos + 6), 16),
+          );
+          pos += 6;
+        } else {
+          throw new Error(
+            `unsupported escape sequence "\\${next}" in ${context}`,
+          );
+        }
+        continue;
+      }
+      if (
+        (ch === "$" && src[pos + 1] === "$" && src[pos + 2] === "{") ||
+        (ch === "%" && src[pos + 1] === "%" && src[pos + 2] === "{")
+      ) {
+        out += ch === "$" ? "${" : "%{";
+        pos += 3;
+        continue;
+      }
+      if ((ch === "$" || ch === "%") && src[pos + 1] === "{") {
+        throw new Error(
+          `dynamic template expression is not allowed in ${context}`,
+        );
+      }
+      out += ch;
+      pos += 1;
+    }
+    throw new Error(`unterminated string literal in ${context}`);
+  };
+
+  const readStringList = (context: string): string[] => {
+    if (src[pos] !== "[") {
+      throw new Error(`expected "[" for ${context} at offset ${pos}`);
+    }
+    pos += 1;
+    const values: string[] = [];
+    skipWsAndComments();
+    while (pos < len && src[pos] !== "]") {
+      values.push(readQuotedString(`${context} element`));
+      skipWsAndComments();
+      if (src[pos] === ",") {
+        pos += 1;
+        skipWsAndComments();
+        continue;
+      }
+      if (src[pos] !== "]") {
+        throw new Error(`expected "," or "]" in ${context} at offset ${pos}`);
+      }
+    }
+    if (src[pos] !== "]") {
+      throw new Error(`unterminated list in ${context}`);
+    }
+    pos += 1;
+    return values;
+  };
+
+  const providers = new Map<string, string>();
+  const seenNormalizedAddresses = new Set<string>();
+  let edgeProviderCount = 0;
+
+  while (true) {
+    skipWsAndComments();
+    if (pos >= len) break;
+
+    const blockType = readIdent();
+    if (blockType !== "provider") {
+      throw new Error(
+        `unexpected top-level ${blockType ? `token "${blockType}"` : `character "${src[pos]}"`} in .terraform.lock.hcl at offset ${pos}; only provider blocks are allowed`,
+      );
+    }
+
+    const beforeLabelPos = pos;
+    const sawNewlineBeforeLabel = skipHorizontalWsAndComments();
+    if (sawNewlineBeforeLabel || pos === beforeLabelPos || src[pos] !== '"') {
+      throw new Error(
+        `provider block must have exactly one double-quoted address label at offset ${pos}`,
+      );
+    }
+    const providerAddress = readQuotedString("provider address");
+    if (
+      providerAddress.length === 0 ||
+      ASCII_CONTROL_OR_WHITESPACE.test(providerAddress) ||
+      providerAddress.startsWith("/") ||
+      providerAddress.endsWith("/") ||
+      providerAddress.includes("..")
+    ) {
+      throw new Error(
+        `invalid provider address "${providerAddress}" in .terraform.lock.hcl`,
+      );
+    }
+
+    const sawNewlineBeforeBrace = skipHorizontalWsAndComments();
+    if (sawNewlineBeforeBrace || src[pos] !== "{") {
+      throw new Error(
+        `provider "${providerAddress}" must have exactly one label followed by "{" at offset ${pos}`,
+      );
+    }
+    pos += 1; // consume '{'
+
+    const normalizedAddress = providerAddress.toLowerCase();
+    if (seenNormalizedAddresses.has(normalizedAddress)) {
+      throw new Error(
+        `duplicate provider block "${providerAddress}" in .terraform.lock.hcl`,
+      );
+    }
+    seenNormalizedAddresses.add(normalizedAddress);
+    if (isTakosEdgeProviderAddress(providerAddress)) {
+      edgeProviderCount += 1;
+      if (edgeProviderCount > 1) {
+        throw new Error(
+          `multiple takos-inc/edge provider entries found in .terraform.lock.hcl ("${providerAddress}")`,
+        );
+      }
+    }
+
+    const seenAttrs = new Set<string>();
+    let version: string | null = null;
+
+    while (true) {
+      skipWsAndComments();
+      if (pos >= len) {
+        throw new Error(`unterminated provider "${providerAddress}" block`);
+      }
+      if (src[pos] === "}") {
+        pos += 1;
+        break;
+      }
+
+      const attrName = readIdent();
+      if (!attrName) {
+        throw new Error(
+          `unexpected token "${src[pos]}" inside provider "${providerAddress}" block at offset ${pos}`,
+        );
+      }
+      if (!LOCKFILE_ALLOWED_ATTRIBUTES.has(attrName)) {
+        throw new Error(
+          `unknown attribute or nested block "${attrName}" inside provider "${providerAddress}" block`,
+        );
+      }
+      if (seenAttrs.has(attrName)) {
+        throw new Error(
+          `duplicate attribute "${attrName}" inside provider "${providerAddress}" block`,
+        );
+      }
+      seenAttrs.add(attrName);
+
+      const sawNewlineBeforeEq = skipHorizontalWsAndComments();
+      if (sawNewlineBeforeEq || src[pos] !== "=" || src[pos + 1] === "=") {
+        throw new Error(
+          `expected "=" after attribute "${attrName}" in provider "${providerAddress}" block`,
+        );
+      }
+      pos += 1; // consume '='
+
+      const sawNewlineBeforeVal = skipHorizontalWsAndComments();
+      if (sawNewlineBeforeVal || pos >= len) {
+        throw new Error(
+          `missing value for attribute "${attrName}" in provider "${providerAddress}" block`,
+        );
+      }
+
+      if (attrName === "version") {
+        const parsedVersion = readQuotedString(
+          `provider "${providerAddress}" version`,
+        );
+        if (!LOCKFILE_SEMVER_PATTERN.test(parsedVersion)) {
+          throw new Error(
+            `provider "${providerAddress}" version "${parsedVersion}" is not a valid SemVer string`,
+          );
+        }
+        version = parsedVersion;
+      } else if (attrName === "constraints") {
+        readQuotedString(`provider "${providerAddress}" constraints`);
+      } else {
+        readStringList(`provider "${providerAddress}" hashes`);
+      }
+
+      const sawNewlineAfterVal = skipHorizontalWsAndComments();
+      if (
+        !sawNewlineAfterVal &&
+        pos < len &&
+        src[pos] !== "\n" &&
+        src[pos] !== "}"
+      ) {
+        throw new Error(
+          `unexpected trailing token "${src[pos]}" after attribute "${attrName}" in provider "${providerAddress}" block`,
+        );
+      }
+    }
+
+    if (version === null) {
+      throw new Error(
+        `provider "${providerAddress}" block is missing required "version" attribute`,
+      );
+    }
+    providers.set(providerAddress, version);
+  }
+
+  return providers;
+}
+
+export function extractEdgeProviderVersion(
+  lockfileSource: string,
+): string | null {
+  const providers = parseLockfileProviders(lockfileSource);
+  for (const [address, version] of providers) {
+    if (isTakosEdgeProviderAddress(address)) {
+      return version;
+    }
+  }
+  return null;
+}
+
+function unwrapJsExpression(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isNonNullExpression(current) ||
+    ts.isSatisfiesExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function getStaticJsString(node: ts.Expression): string | null {
+  const unwrapped = unwrapJsExpression(node);
+  if (
+    ts.isStringLiteral(unwrapped) ||
+    ts.isNoSubstitutionTemplateLiteral(unwrapped)
+  ) {
+    return unwrapped.text;
+  }
+  return null;
+}
+
+function isUndefinedJsExpression(node: ts.Expression): boolean {
+  const unwrapped = unwrapJsExpression(node);
+  return (
+    (ts.isIdentifier(unwrapped) && unwrapped.text === "undefined") ||
+    ts.isVoidExpression(unwrapped)
+  );
+}
+
+function isNullJsExpression(node: ts.Expression): boolean {
+  const unwrapped = unwrapJsExpression(node);
+  return unwrapped.kind === ts.SyntaxKind.NullKeyword;
+}
+
+function isAssetsBindingRef(node: ts.Expression): boolean {
+  const unwrapped = unwrapJsExpression(node);
+  if (ts.isIdentifier(unwrapped)) {
+    return unwrapped.text === "ASSETS";
+  }
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    return unwrapped.name.text === "ASSETS";
+  }
+  if (ts.isElementAccessExpression(unwrapped)) {
+    return getStaticJsString(unwrapped.argumentExpression) === "ASSETS";
+  }
+  return false;
+}
+
+function isOptionalAssetsFetchAccess(node: ts.Expression): boolean {
+  const unwrapped = unwrapJsExpression(node);
+  if (
+    ts.isPropertyAccessExpression(unwrapped) &&
+    unwrapped.questionDotToken !== undefined &&
+    unwrapped.name.text === "fetch"
+  ) {
+    return isAssetsBindingRef(unwrapped.expression);
+  }
+  if (
+    ts.isElementAccessExpression(unwrapped) &&
+    unwrapped.questionDotToken !== undefined &&
+    getStaticJsString(unwrapped.argumentExpression) === "fetch"
+  ) {
+    return isAssetsBindingRef(unwrapped.expression);
+  }
+  return false;
+}
+
+type GuardPolarity = "positive" | "negative" | null;
+
+function invertPolarity(polarity: GuardPolarity): GuardPolarity {
+  if (polarity === "positive") return "negative";
+  if (polarity === "negative") return "positive";
+  return null;
+}
+
+function classifyAssetsCondition(node: ts.Expression): GuardPolarity {
+  const expr = unwrapJsExpression(node);
+
+  if (isAssetsBindingRef(expr) || isOptionalAssetsFetchAccess(expr)) {
+    return "positive";
+  }
+
+  // Boolean(env.ASSETS)
+  if (
+    ts.isCallExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    expr.expression.text === "Boolean" &&
+    expr.arguments.length === 1
+  ) {
+    const arg = expr.arguments[0]!;
+    if (!ts.isSpreadElement(arg)) {
+      return classifyAssetsCondition(arg);
+    }
+  }
+
+  // !cond
+  if (
+    ts.isPrefixUnaryExpression(expr) &&
+    expr.operator === ts.SyntaxKind.ExclamationToken
+  ) {
+    return invertPolarity(classifyAssetsCondition(expr.operand));
+  }
+
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+
+    // A && B: positive if either guarantees ASSETS; negative only if both assert missing.
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      const left = classifyAssetsCondition(expr.left);
+      const right = classifyAssetsCondition(expr.right);
+      if (left === "positive" || right === "positive") return "positive";
+      if (left === "negative" && right === "negative") return "negative";
+      return null;
+    }
+
+    // A || B: negative if either asserts missing (so false implies both false); positive only if both guarantee ASSETS.
+    if (op === ts.SyntaxKind.BarBarToken) {
+      const left = classifyAssetsCondition(expr.left);
+      const right = classifyAssetsCondition(expr.right);
+      if (left === "negative" || right === "negative") return "negative";
+      if (left === "positive" && right === "positive") return "positive";
+      return null;
+    }
+
+    // "ASSETS" in env
+    if (
+      op === ts.SyntaxKind.InKeyword &&
+      getStaticJsString(expr.left) === "ASSETS"
+    ) {
+      return "positive";
+    }
+
+    const isEq =
+      op === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+      op === ts.SyntaxKind.EqualsEqualsToken;
+    const isNeq =
+      op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      op === ts.SyntaxKind.ExclamationEqualsToken;
+    if (isEq || isNeq) {
+      const isLoose =
+        op === ts.SyntaxKind.EqualsEqualsToken ||
+        op === ts.SyntaxKind.ExclamationEqualsToken;
+      const checkPair = (a: ts.Expression, b: ts.Expression): GuardPolarity => {
+        const ua = unwrapJsExpression(a);
+        const ub = unwrapJsExpression(b);
+
+        // typeof env.ASSETS === "object" / !== "undefined" / typeof env.ASSETS?.fetch === "function"
+        if (ts.isTypeOfExpression(ua)) {
+          const target = unwrapJsExpression(ua.expression);
+          if (
+            isAssetsBindingRef(target) ||
+            isOptionalAssetsFetchAccess(target)
+          ) {
+            const typeStr = getStaticJsString(ub);
+            if (typeStr === "undefined") {
+              return isEq ? "negative" : "positive";
+            }
+            if (typeStr === "object" || typeStr === "function") {
+              return isEq ? "positive" : "negative";
+            }
+          }
+        }
+
+        // env.ASSETS === undefined / == undefined / == null / === void 0 (and negated equivalents).
+        // Strict `=== null` / `!== null` is intentionally NOT treated as guarding `undefined`.
+        if (isAssetsBindingRef(ua) || isOptionalAssetsFetchAccess(ua)) {
+          if (
+            isUndefinedJsExpression(ub) ||
+            (isLoose && isNullJsExpression(ub))
+          ) {
+            return isEq ? "negative" : "positive";
+          }
+        }
+        return null;
+      };
+
+      return (
+        checkPair(expr.left, expr.right) ?? checkPair(expr.right, expr.left)
+      );
+    }
+  }
+
+  return null;
+}
+
+function statementAlwaysExits(stmt: ts.Statement): boolean {
+  if (
+    ts.isReturnStatement(stmt) ||
+    ts.isThrowStatement(stmt) ||
+    ts.isBreakStatement(stmt) ||
+    ts.isContinueStatement(stmt)
+  ) {
+    return true;
+  }
+  if (ts.isBlock(stmt)) {
+    return stmt.statements.some((inner) => statementAlwaysExits(inner));
+  }
+  if (ts.isIfStatement(stmt)) {
+    return (
+      stmt.elseStatement !== undefined &&
+      statementAlwaysExits(stmt.thenStatement) &&
+      statementAlwaysExits(stmt.elseStatement)
+    );
+  }
+  if (ts.isTryStatement(stmt)) {
+    const tryExits =
+      statementAlwaysExits(stmt.tryBlock) &&
+      (!stmt.catchClause || statementAlwaysExits(stmt.catchClause.block));
+    const finallyExits =
+      stmt.finallyBlock !== undefined &&
+      statementAlwaysExits(stmt.finallyBlock);
+    return tryExits || finallyExits;
+  }
+  return false;
+}
+
+function isAssetsFetchCallGuarded(callExpr: ts.CallExpression): boolean {
+  let child: ts.Node = callExpr;
+  let parent: ts.Node | undefined = callExpr.parent;
+
+  while (parent) {
+    if (ts.isFunctionLike(parent)) {
+      break;
+    }
+
+    if (ts.isBinaryExpression(parent)) {
+      const op = parent.operatorToken.kind;
+      if (
+        op === ts.SyntaxKind.AmpersandAmpersandToken &&
+        child === parent.right &&
+        classifyAssetsCondition(parent.left) === "positive"
+      ) {
+        return true;
+      }
+      if (
+        op === ts.SyntaxKind.BarBarToken &&
+        child === parent.right &&
+        classifyAssetsCondition(parent.left) === "negative"
+      ) {
+        return true;
+      }
+    }
+
+    if (ts.isConditionalExpression(parent)) {
+      const condPolarity = classifyAssetsCondition(parent.condition);
+      if (child === parent.whenTrue && condPolarity === "positive") {
+        return true;
+      }
+      if (child === parent.whenFalse && condPolarity === "negative") {
+        return true;
+      }
+    }
+
+    if (ts.isIfStatement(parent)) {
+      const condPolarity = classifyAssetsCondition(parent.expression);
+      if (child === parent.thenStatement && condPolarity === "positive") {
+        return true;
+      }
+      if (child === parent.elseStatement && condPolarity === "negative") {
+        return true;
+      }
+    }
+
+    if (
+      ts.isBlock(parent) ||
+      ts.isCaseClause(parent) ||
+      ts.isDefaultClause(parent) ||
+      ts.isSourceFile(parent)
+    ) {
+      const statements = parent.statements;
+      const idx = statements.indexOf(child as ts.Statement);
+      if (idx > 0) {
+        for (let k = 0; k < idx; k += 1) {
+          const prior = statements[k]!;
+          if (!ts.isIfStatement(prior)) continue;
+          const condPolarity = classifyAssetsCondition(prior.expression);
+          if (
+            condPolarity === "negative" &&
+            statementAlwaysExits(prior.thenStatement)
+          ) {
+            return true;
+          }
+          if (
+            condPolarity === "positive" &&
+            prior.elseStatement !== undefined &&
+            statementAlwaysExits(prior.elseStatement)
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+
+    child = parent;
+    parent = parent.parent;
+  }
+
+  return false;
+}
+
+/**
+ * Detects unguarded `ASSETS.fetch(...)` calls inside a compiled Worker JS
+ * bundle using TypeScript's JS AST parser (the Homer 500 failure mode on hosts
+ * that do not inject an `ASSETS` binding).
+ *
+ * Covers `*.ASSETS.fetch(...)`, destructured bare `ASSETS.fetch(...)`, and
+ * bracket access `env["ASSETS"].fetch(...)` / `env.ASSETS["fetch"](...)`,
+ * while ignoring strings, template literals, and comments, and rejecting
+ * negated-branch, inverted-ternary, unrelated-prior-ternary, and nested-if
+ * early-exit bypasses.
+ */
+export function detectUnguardedAssetsFetch(jsSource: string): string[] {
+  const sourceFile = ts.createSourceFile(
+    "worker.mjs",
+    jsSource,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
+  const unguarded: string[] = [];
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapJsExpression(node.expression);
+      let isTargetCall = false;
+      let optionalChainedFetch = false;
+
+      if (
+        ts.isPropertyAccessExpression(callee) &&
+        callee.name.text === "fetch" &&
+        isAssetsBindingRef(callee.expression)
+      ) {
+        isTargetCall = true;
+        optionalChainedFetch = callee.questionDotToken !== undefined;
+      } else if (
+        ts.isElementAccessExpression(callee) &&
+        getStaticJsString(callee.argumentExpression) === "fetch" &&
+        isAssetsBindingRef(callee.expression)
+      ) {
+        isTargetCall = true;
+        optionalChainedFetch = callee.questionDotToken !== undefined;
+      }
+
+      if (
+        isTargetCall &&
+        !optionalChainedFetch &&
+        !isAssetsFetchCallGuarded(node)
+      ) {
+        const start = node.getStart(sourceFile);
+        const end = node.getEnd();
+        const snippet = jsSource
+          .slice(Math.max(0, start - 30), Math.min(jsSource.length, end + 30))
+          .replace(/\s+/gu, " ")
+          .trim();
+        unguarded.push(snippet);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+  return unguarded;
+}
+
+const HTML_LINK_ATTR_PATTERN =
+  /(?<![A-Za-z0-9_-])(?:href|action|to)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/giu;
+
+function scanHtmlStartTags(
+  html: string,
+): { readonly tagName: string; readonly attrsText: string }[] {
+  const tags: { readonly tagName: string; readonly attrsText: string }[] = [];
+  const len = html.length;
+  let i = 0;
+
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) break;
+
+    // Skip HTML comments <!-- ... -->
+    if (html.startsWith("<!--", lt)) {
+      const endComment = html.indexOf("-->", lt + 4);
+      if (endComment === -1) break;
+      i = endComment + 3;
+      continue;
+    }
+
+    // Only inspect start tags beginning with `<[A-Za-z]`
+    const first = html[lt + 1];
+    if (!first || !/[A-Za-z]/u.test(first)) {
+      i = lt + 1;
+      continue;
+    }
+
+    let nameEnd = lt + 2;
+    while (nameEnd < len && /[A-Za-z0-9:-]/u.test(html[nameEnd]!)) {
+      nameEnd += 1;
+    }
+    const tagName = html.slice(lt + 1, nameEnd).toLowerCase();
+
+    // Advance to the closing `>` respecting quoted attribute values
+    let pos = nameEnd;
+    let quote: string | null = null;
+    while (pos < len) {
+      const ch = html[pos]!;
+      if (quote !== null) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        break;
+      }
+      pos += 1;
+    }
+    if (pos >= len) break;
+
+    const attrsText = html.slice(nameEnd, pos);
+    i = pos + 1;
+
+    // Skip raw text bodies of <script> and <style>
+    if (tagName === "script" || tagName === "style") {
+      const closeRe = new RegExp(`<\\/${tagName}\\s*>`, "giu");
+      closeRe.lastIndex = i;
+      const closeMatch = closeRe.exec(html);
+      if (!closeMatch) break;
+      i = closeMatch.index + closeMatch[0].length;
+      continue;
+    }
+
+    tags.push({ tagName, attrsText });
+  }
+
+  return tags;
+}
+
+function normalizeRootRelativeHtmlLink(
+  rawHref: string,
+): { readonly normalized: string; readonly hadTrailingSlash: boolean } | null {
+  const trimmed = rawHref.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.startsWith("#") ||
+    trimmed.startsWith("?") ||
+    trimmed.startsWith("//") ||
+    /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(trimmed)
+  ) {
+    return null;
+  }
+  const withoutQueryOrHash = trimmed.split(/[?#]/u, 1)[0] ?? "";
+  if (withoutQueryOrHash.length === 0) return null;
+
+  let path = withoutQueryOrHash;
+  if (path.startsWith("/")) {
+    path = path.replace(/^\/+/u, "");
+  } else {
+    while (path.startsWith("./")) {
+      path = path.slice(2);
+    }
+  }
+  if (path.startsWith("../") || path === "..") return null;
+
+  const hadTrailingSlash = path.endsWith("/");
+  path = path.replace(/\/+$/u, "");
+  if (path.length === 0) return null;
+
+  return { normalized: path, hadTrailingSlash };
+}
+
+/**
+ * Inspects a static-only `assets-manifest.json` file list together with
+ * `index.html` to find extensionless HTML routes (like `/editor`, `/editor/`,
+ * `./editor`, or `editor` for `editor.html`) that are linked directly in
+ * `index.html` without `.html` while missing clean-URL entries in
+ * `assets-manifest.json` (the JSON Crack route-resolution bug).
+ */
+export function detectMissingExtensionlessHtmlRoutes(
+  assetPaths: readonly string[],
+  indexHtml: string,
+): {
+  readonly candidates: readonly string[];
+  readonly brokenCleanRoutes: readonly string[];
+} {
+  const pathSet = new Set(assetPaths);
+  const linkedExact = new Set<string>();
+  const linkedWithTrailingSlash = new Set<string>();
+
+  for (const { tagName, attrsText } of scanHtmlStartTags(indexHtml)) {
+    if (tagName === "base") continue;
+    for (const attrMatch of attrsText.matchAll(HTML_LINK_ATTR_PATTERN)) {
+      const rawValue = attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? "";
+      const norm = normalizeRootRelativeHtmlLink(rawValue);
+      if (!norm) continue;
+      if (norm.hadTrailingSlash) {
+        linkedWithTrailingSlash.add(norm.normalized);
+      } else {
+        linkedExact.add(norm.normalized);
+      }
+    }
+  }
+
+  const candidates: string[] = [];
+  const brokenCleanRoutes: string[] = [];
+  for (const relPath of [...assetPaths].sort()) {
+    if (!relPath.endsWith(".html")) continue;
+    const base = relPath.split("/").pop() ?? "";
+    if (base === "index.html" || base === "404.html" || base === "200.html") {
+      continue;
+    }
+    const clean = relPath.slice(0, -".html".length);
+    if (pathSet.has(clean)) continue;
+    candidates.push(clean);
+
+    const hasBrokenDirectLink = linkedExact.has(clean);
+    const hasBrokenSlashLink =
+      linkedWithTrailingSlash.has(clean) && !pathSet.has(`${clean}/index.html`);
+    if (hasBrokenDirectLink || hasBrokenSlashLink) {
+      brokenCleanRoutes.push(clean);
+    }
+  }
+  return { candidates, brokenCleanRoutes };
 }
 
 function isExpressionContentAddressed(
@@ -1609,7 +2957,7 @@ function collectManifestOutputReferences(
 // Containment & symlink-free filesystem resolution
 // ---------------------------------------------------------------------------
 
-function resolveContainedPathNoSymlink(
+export function resolveContainedPathNoSymlink(
   repoReal: string,
   repoDir: string,
   segments: readonly string[],
@@ -1713,7 +3061,14 @@ function resolveContainedPathNoSymlink(
 export interface ModuleAuditResult {
   readonly tfFileCount: number;
   readonly hasLockfile: boolean;
+  readonly edgeProviderVersion: string | null;
   readonly hasTakosumiManifest: boolean;
+  readonly isStaticOnly: boolean;
+  readonly htmlHandling?: string | null;
+  readonly notFoundHandling: string | null;
+  readonly hasDeclaredAssetsBinding?: boolean;
+  readonly declaredResources: readonly string[];
+  readonly declaredForms: readonly string[];
   readonly rotatableResources: readonly string[];
   readonly artifactPins: readonly {
     readonly kind: ArtifactManifestKind;
@@ -1723,25 +3078,64 @@ export interface ModuleAuditResult {
   readonly violations: readonly ConformanceViolation[];
 }
 
+function resolveRelativeModuleSegments(
+  baseSegments: readonly string[],
+  rawSource: string,
+): readonly string[] | null {
+  if (
+    typeof rawSource !== "string" ||
+    (!rawSource.startsWith("./") && !rawSource.startsWith("../")) ||
+    rawSource.includes("\\") ||
+    ASCII_CONTROL.test(rawSource)
+  ) {
+    return null;
+  }
+  const combined = [...baseSegments];
+  for (const part of rawSource.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (combined.length === 0) return null;
+      combined.pop();
+    } else {
+      combined.push(part);
+    }
+  }
+  return combined;
+}
+
 export function auditModuleDirectory(
   repoDir: string,
   rawModulePath: string,
+  options: AuditModuleOptions = {},
 ): ModuleAuditResult {
   const violations: ConformanceViolation[] = [];
+  const emptyAudit = (
+    tfFileCount = 0,
+    hasLockfile = false,
+    edgeProviderVersion: string | null = null,
+  ): ModuleAuditResult => ({
+    tfFileCount,
+    hasLockfile,
+    edgeProviderVersion,
+    hasTakosumiManifest: false,
+    isStaticOnly: false,
+    htmlHandling: null,
+    notFoundHandling: null,
+    hasDeclaredAssetsBinding: false,
+    declaredResources: [],
+    declaredForms: [],
+    rotatableResources: [],
+    artifactPins: [],
+    violations,
+  });
+
   const parsedPath = parseSafeModulePath(rawModulePath);
   if (!parsedPath.ok) {
     violations.push({
       code: "invalid_module_path",
       message: parsedPath.message,
     });
-    return {
-      tfFileCount: 0,
-      hasLockfile: false,
-      hasTakosumiManifest: false,
-      rotatableResources: [],
-      artifactPins: [],
-      violations,
-    };
+    return emptyAudit();
   }
   const modulePath = parsedPath.path;
 
@@ -1753,14 +3147,7 @@ export function auditModuleDirectory(
       code: "module_dir_missing",
       message: `checked-out repository directory "${repoDir}" does not exist`,
     });
-    return {
-      tfFileCount: 0,
-      hasLockfile: false,
-      hasTakosumiManifest: false,
-      rotatableResources: [],
-      artifactPins: [],
-      violations,
-    };
+    return emptyAudit();
   }
 
   const moduleDirCheck = resolveContainedPathNoSymlink(
@@ -1781,14 +3168,7 @@ export function auditModuleDirectory(
           ? `module directory "${modulePath}" does not exist in checked-out repository`
           : moduleDirCheck.message,
     });
-    return {
-      tfFileCount: 0,
-      hasLockfile: false,
-      hasTakosumiManifest: false,
-      rotatableResources: [],
-      artifactPins: [],
-      violations,
-    };
+    return emptyAudit();
   }
   const moduleDir = moduleDirCheck.realPath;
 
@@ -1808,6 +3188,7 @@ export function auditModuleDirectory(
     "file",
   );
   let hasLockfile = false;
+  let edgeProviderVersion: string | null = null;
   if (!lockCheck.ok) {
     if (lockCheck.code === "symlink" || lockCheck.code === "escape") {
       violations.push({
@@ -1820,12 +3201,39 @@ export function auditModuleDirectory(
       message: `module "${modulePath}" is missing a non-empty .terraform.lock.hcl`,
     });
   } else {
-    hasLockfile = readFileSync(lockCheck.realPath, "utf8").trim().length > 0;
+    const lockSource = readFileSync(lockCheck.realPath, "utf8");
+    hasLockfile = lockSource.trim().length > 0;
     if (!hasLockfile) {
       violations.push({
         code: "missing_terraform_lockfile",
         message: `module "${modulePath}" is missing a non-empty .terraform.lock.hcl`,
       });
+    } else {
+      let lockfileValid = true;
+      try {
+        edgeProviderVersion = extractEdgeProviderVersion(lockSource);
+      } catch (error) {
+        lockfileValid = false;
+        violations.push({
+          code: "invalid_terraform_lockfile",
+          message: `module "${modulePath}" has invalid .terraform.lock.hcl: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+      if (lockfileValid && options.expectedEdgeProviderVersion) {
+        if (!edgeProviderVersion) {
+          violations.push({
+            code: "missing_edge_provider_pin",
+            message: `module "${modulePath}" .terraform.lock.hcl does not pin provider takos-inc/edge (expected ${options.expectedEdgeProviderVersion})`,
+          });
+        } else if (
+          edgeProviderVersion !== options.expectedEdgeProviderVersion
+        ) {
+          violations.push({
+            code: "edge_provider_version_mismatch",
+            message: `module "${modulePath}" pins takos-inc/edge ${edgeProviderVersion}, expected ${options.expectedEdgeProviderVersion}`,
+          });
+        }
+      }
     }
   }
 
@@ -1853,19 +3261,25 @@ export function auditModuleDirectory(
   }
 
   // Check 4b: volatile drift-inducing calls in any module .tf file.
-  for (const { file, source } of tfFiles) {
-    const execCode = extractHclExecutableCode(source);
-    const seenVolatile = new Set<string>();
-    for (const match of execCode.matchAll(VOLATILE_CALL_PATTERN)) {
-      seenVolatile.add(match[1]!);
+  const checkVolatileCalls = (
+    relDirLabel: string,
+    filesToCheck: readonly { readonly file: string; readonly source: string }[],
+  ) => {
+    for (const { file, source } of filesToCheck) {
+      const execCode = extractHclExecutableCode(source);
+      const seenVolatile = new Set<string>();
+      for (const match of execCode.matchAll(VOLATILE_CALL_PATTERN)) {
+        seenVolatile.add(match[1]!);
+      }
+      for (const fn of seenVolatile) {
+        violations.push({
+          code: "volatile_function_call",
+          message: `${relDirLabel}/${file} calls drift-inducing volatile function ${fn}()`,
+        });
+      }
     }
-    for (const fn of seenVolatile) {
-      violations.push({
-        code: "volatile_function_call",
-        message: `${modulePath}/${file} calls drift-inducing volatile function ${fn}()`,
-      });
-    }
-  }
+  };
+  checkVolatileCalls(modulePath, tfFiles);
 
   let parsed: ReturnType<typeof parseTopLevelHcl>;
   try {
@@ -1875,14 +3289,7 @@ export function auditModuleDirectory(
       code: "invalid_hcl_syntax",
       message: `failed to parse HCL in "${modulePath}": ${error instanceof Error ? error.message : String(error)}`,
     });
-    return {
-      tfFileCount: tfFiles.length,
-      hasLockfile,
-      hasTakosumiManifest: false,
-      rotatableResources: [],
-      artifactPins: [],
-      violations,
-    };
+    return emptyAudit(tfFiles.length, hasLockfile, edgeProviderVersion);
   }
 
   // Check 3: `.well-known/takosumi.json` outputName & originOutput references.
@@ -1944,39 +3351,296 @@ export function auditModuleDirectory(
     }
   }
 
-  // Check 4a: rotatable Edge 1.0.0 resources require direct child
-  // `lifecycle { create_before_destroy = true }` and content-addressed names.
+  // Check 4a + Form inventory across root module and any local relative child modules.
+  const targetEdgeVersion =
+    options.expectedEdgeProviderVersion ??
+    (options.allowedForms
+      ? options.allowedForms.size > 0 &&
+        [...options.allowedForms].every((form) => form.endsWith("/2.0.0"))
+        ? "2.0.0"
+        : "1.0.1"
+      : edgeProviderVersion);
+  const isEdgeV2 = isEdgeV2Version(targetEdgeVersion);
+  const resourceToForm = edgeResourceToFormMap(targetEdgeVersion);
+
   const rotatableResources: string[] = [];
-  for (const res of parsed.resources) {
-    if (!ROTATABLE_EDGE_RESOURCE_TYPES.has(res.type)) continue;
-    const address = `${res.type}.${res.name}`;
-    rotatableResources.push(address);
-    const lifecycles = extractLifecycleBlocks(res.body);
-    const hasCbd = lifecycles.some(
-      (lc) => parseHclAssignments(lc).get("create_before_destroy") === "true",
-    );
-    if (!hasCbd) {
-      violations.push({
-        code: "missing_create_before_destroy",
-        message: `${address} (${modulePath}/${res.file}) must declare lifecycle { create_before_destroy = true }`,
-      });
+  const declaredResourceSet = new Set<string>();
+  const declaredFormSet = new Set<string>();
+  const unknownEdgeResources = new Set<string>();
+  const unconditionalResourceTypes = new Set<string>();
+  let hasEmptyHandlers = false;
+  let htmlHandling: string | null = null;
+  let notFoundHandling: string | null = null;
+  let edgeV2WorkerCodeCount = 0;
+  let edgeV2WorkerAssetsCount = 0;
+  let edgeV2CodeWorkersWithAssetsBindingCount = 0;
+  let hasUnconditionalEdgeV2Code = false;
+  let hasUnconditionalEdgeV2Assets = false;
+  const visitedModuleDirs = new Set<string>([moduleDir]);
+
+  const inspectParsedScope = (
+    scopeParsed: ReturnType<typeof parseTopLevelHcl>,
+    scopeLabel: string,
+    scopePrefix: string,
+    scopeSegments: readonly string[],
+    depth: number,
+    ancestors: ReadonlySet<string>,
+  ) => {
+    for (const res of scopeParsed.resources) {
+      if (res.type.startsWith("edge_")) {
+        declaredResourceSet.add(res.type);
+        const mappedForm = resourceToForm[res.type];
+        if (mappedForm) {
+          declaredFormSet.add(mappedForm);
+        } else {
+          unknownEdgeResources.add(res.type);
+        }
+      }
+
+      const assignments = parseHclAssignments(res.body);
+      const isUnconditional =
+        !assignments.has("count") && !assignments.has("for_each");
+      if (isUnconditional) {
+        unconditionalResourceTypes.add(res.type);
+      }
+
+      if (!isEdgeV2 && res.type === "edge_worker_version") {
+        const cleanBody = stripHclComments(res.body);
+        if (/\bhandlers\s*=\s*\[\s*\]/u.test(cleanBody)) {
+          hasEmptyHandlers = true;
+        }
+        const nfhMatch = /\bnot_found_handling\s*=\s*"([^"]+)"/u.exec(
+          cleanBody,
+        );
+        if (nfhMatch && notFoundHandling === null) {
+          notFoundHandling = nfhMatch[1]!;
+        }
+      }
+
+      if (isEdgeV2 && res.type === "edge_worker") {
+        const specAttrs = resolveHclObjectExpr(
+          assignments.get("spec"),
+          scopeParsed.locals,
+        );
+        const codeExpr = specAttrs?.get("code");
+        const hasCode = codeExpr !== undefined && codeExpr !== "null";
+        const assetsExpr = specAttrs?.get("assets");
+        const hasAssets = assetsExpr !== undefined && assetsExpr !== "null";
+        if (hasCode) {
+          edgeV2WorkerCodeCount += 1;
+          if (isUnconditional) hasUnconditionalEdgeV2Code = true;
+        }
+        if (hasAssets) {
+          edgeV2WorkerAssetsCount += 1;
+          if (isUnconditional) hasUnconditionalEdgeV2Assets = true;
+          const assetsAttrs = resolveHclObjectExpr(
+            assetsExpr,
+            scopeParsed.locals,
+          );
+          if (assetsAttrs) {
+            if (htmlHandling === null) {
+              if (assetsAttrs.has("html_handling")) {
+                htmlHandling = parseHclStringLiteral(
+                  assetsAttrs.get("html_handling"),
+                );
+              } else {
+                htmlHandling = "auto-trailing-slash";
+              }
+            }
+            if (notFoundHandling === null) {
+              if (assetsAttrs.has("not_found_handling")) {
+                notFoundHandling = parseHclStringLiteral(
+                  assetsAttrs.get("not_found_handling"),
+                );
+              } else {
+                notFoundHandling = "none";
+              }
+            }
+            if (
+              hasCode &&
+              parseHclStringLiteral(assetsAttrs.get("binding")) === "ASSETS"
+            ) {
+              edgeV2CodeWorkersWithAssetsBindingCount += 1;
+            }
+          }
+        }
+      }
+
+      if (isEdgeV2 || !ROTATABLE_EDGE_RESOURCE_TYPES.has(res.type)) continue;
+      const address = `${scopePrefix}${res.type}.${res.name}`;
+      rotatableResources.push(address);
+      const lifecycles = extractLifecycleBlocks(res.body);
+      const hasCbd = lifecycles.some(
+        (lc) => parseHclAssignments(lc).get("create_before_destroy") === "true",
+      );
+      if (!hasCbd) {
+        violations.push({
+          code: "missing_create_before_destroy",
+          message: `${address} (${scopeLabel}/${res.file}) must declare lifecycle { create_before_destroy = true }`,
+        });
+      }
+      const nameExpr = assignments.get("name");
+      if (!nameExpr) {
+        violations.push({
+          code: "missing_resource_name",
+          message: `${address} (${scopeLabel}/${res.file}) is missing a name attribute`,
+        });
+      } else if (
+        !isExpressionContentAddressed(
+          nameExpr,
+          scopeParsed.locals,
+          scopeParsed.variables,
+        )
+      ) {
+        violations.push({
+          code: "non_content_addressed_name",
+          message: `${address} (${scopeLabel}/${res.file}) name (${nameExpr}) is not content-addressed via a deterministic hash`,
+        });
+      }
     }
-    const assignments = parseHclAssignments(res.body);
-    const nameExpr = assignments.get("name");
-    if (!nameExpr) {
-      violations.push({
-        code: "missing_resource_name",
-        message: `${address} (${modulePath}/${res.file}) is missing a name attribute`,
-      });
-    } else if (
-      !isExpressionContentAddressed(nameExpr, parsed.locals, parsed.variables)
-    ) {
-      violations.push({
-        code: "non_content_addressed_name",
-        message: `${address} (${modulePath}/${res.file}) name (${nameExpr}) is not content-addressed via a deterministic hash`,
-      });
+
+    const localModules = scopeParsed.modules.filter(
+      (modCall) =>
+        modCall.source !== null &&
+        (modCall.source.startsWith("./") || modCall.source.startsWith("../")),
+    );
+    if (depth >= MAX_CHILD_MODULE_DEPTH) {
+      for (const modCall of localModules) {
+        violations.push({
+          code: "child_module_depth_exceeded",
+          message: `child module "${modCall.name}" (${modCall.source}) in ${scopeLabel}/${modCall.file} exceeds maximum nesting depth ${MAX_CHILD_MODULE_DEPTH}`,
+        });
+      }
+      return;
+    }
+    for (const modCall of localModules) {
+      const childSegments = resolveRelativeModuleSegments(
+        scopeSegments,
+        modCall.source!,
+      );
+      if (!childSegments) {
+        violations.push({
+          code: "invalid_module_path",
+          message: `module "${modCall.name}" in ${scopeLabel}/${modCall.file} has unsafe relative source "${modCall.source}"`,
+        });
+        continue;
+      }
+      const childCheck = resolveContainedPathNoSymlink(
+        repoReal,
+        repoDir,
+        childSegments,
+        "directory",
+      );
+      if (!childCheck.ok) {
+        violations.push({
+          code:
+            childCheck.code === "symlink" || childCheck.code === "escape"
+              ? "symlink_not_allowed"
+              : "module_dir_missing",
+          message: `child module "${modCall.name}" (${modCall.source}): ${childCheck.message}`,
+        });
+        continue;
+      }
+      if (ancestors.has(childCheck.realPath)) {
+        violations.push({
+          code: "child_module_cycle",
+          message: `cyclic child module reference "${modCall.name}" (${modCall.source}) in ${scopeLabel}/${modCall.file}`,
+        });
+        continue;
+      }
+      if (visitedModuleDirs.has(childCheck.realPath)) continue;
+      visitedModuleDirs.add(childCheck.realPath);
+
+      const childLabel = childSegments.join("/") || ".";
+      const childTfNames = readdirSync(childCheck.realPath)
+        .filter((name) => name.endsWith(".tf"))
+        .sort();
+      const childTfFiles: { readonly file: string; readonly source: string }[] =
+        [];
+      for (const name of childTfNames) {
+        const tfCheck = resolveContainedPathNoSymlink(
+          repoReal,
+          repoDir,
+          [...childSegments, name],
+          "file",
+        );
+        if (!tfCheck.ok) {
+          if (tfCheck.code === "symlink" || tfCheck.code === "escape") {
+            violations.push({
+              code: "symlink_not_allowed",
+              message: tfCheck.message,
+            });
+          }
+          continue;
+        }
+        childTfFiles.push({
+          file: name,
+          source: readFileSync(tfCheck.realPath, "utf8"),
+        });
+      }
+      checkVolatileCalls(childLabel, childTfFiles);
+      let childParsed: ReturnType<typeof parseTopLevelHcl>;
+      try {
+        childParsed = parseTopLevelHcl(childTfFiles);
+      } catch (error) {
+        violations.push({
+          code: "invalid_hcl_syntax",
+          message: `failed to parse HCL in child module "${childLabel}": ${error instanceof Error ? error.message : String(error)}`,
+        });
+        continue;
+      }
+      const nextAncestors = new Set(ancestors);
+      nextAncestors.add(childCheck.realPath);
+      inspectParsedScope(
+        childParsed,
+        childLabel,
+        `${scopePrefix}module.${modCall.name}.`,
+        childSegments,
+        depth + 1,
+        nextAncestors,
+      );
+    }
+  };
+
+  inspectParsedScope(
+    parsed,
+    modulePath,
+    "",
+    parsedPath.segments,
+    0,
+    new Set([moduleDir]),
+  );
+
+  for (const unknownRes of [...unknownEdgeResources].sort()) {
+    violations.push({
+      code: "unknown_edge_resource_type",
+      message: `module "${modulePath}" declares unrecognized Edge resource type "${unknownRes}"`,
+    });
+  }
+
+  const declaredResources = [...declaredResourceSet].sort();
+  const declaredForms = [...declaredFormSet].sort();
+  if (options.allowedForms) {
+    for (const form of declaredForms) {
+      if (!options.allowedForms.has(form)) {
+        violations.push({
+          code: "unsupported_edge_form",
+          message: `module "${modulePath}" declares Edge Form "${form}" outside the allowed Form set`,
+        });
+      }
     }
   }
+
+  const isStaticOnly = isEdgeV2
+    ? edgeV2WorkerAssetsCount > 0 && edgeV2WorkerCodeCount === 0
+    : declaredResourceSet.has("edge_static_asset_bundle") &&
+      !declaredResourceSet.has("edge_worker_bundle") &&
+      hasEmptyHandlers;
+
+  const hasDeclaredAssetsBinding =
+    isEdgeV2 &&
+    edgeV2WorkerCodeCount > 0 &&
+    edgeV2CodeWorkersWithAssetsBindingCount === edgeV2WorkerCodeCount;
 
   // Check 5 (extraction): worker_manifest_*, assets_manifest_*, and schema_manifest_* variable defaults.
   const artifactPins: {
@@ -1985,39 +3649,71 @@ export function auditModuleDirectory(
     sha256: string;
   }[] = [];
 
-  const hasWorkerBundle = parsed.resources.some(
-    (r) => r.type === "edge_worker_bundle",
-  );
-  const hasAssetsBundle = parsed.resources.some(
-    (r) => r.type === "edge_static_asset_bundle",
-  );
-  const hasSchemaSet = parsed.resources.some(
-    (r) => r.type === "edge_sqlite_migration_set",
-  );
+  const hasWorkerBundle = isEdgeV2
+    ? hasUnconditionalEdgeV2Code
+    : unconditionalResourceTypes.has("edge_worker_bundle");
+  const hasAssetsBundle = isEdgeV2
+    ? hasUnconditionalEdgeV2Assets
+    : unconditionalResourceTypes.has("edge_static_asset_bundle");
+  const hasSchemaSet = isEdgeV2
+    ? unconditionalResourceTypes.has("edge_sqlite_migration")
+    : unconditionalResourceTypes.has("edge_sqlite_migration_set");
 
-  for (const [kind, required, resourceType, urlVar, shaVar] of [
-    [
-      "worker",
-      hasWorkerBundle,
-      "edge_worker_bundle",
-      "worker_manifest_url",
-      "worker_manifest_sha256",
-    ],
-    [
-      "assets",
-      hasAssetsBundle,
-      "edge_static_asset_bundle",
-      "assets_manifest_url",
-      "assets_manifest_sha256",
-    ],
-    [
-      "schema",
-      hasSchemaSet,
-      "edge_sqlite_migration_set",
-      "schema_manifest_url",
-      "schema_manifest_sha256",
-    ],
-  ] as const) {
+  const manifestRequirements = isEdgeV2
+    ? ([
+        [
+          "worker",
+          hasWorkerBundle,
+          "edge_worker",
+          "worker_manifest_url",
+          "worker_manifest_sha256",
+        ],
+        [
+          "assets",
+          hasAssetsBundle,
+          "edge_worker",
+          "assets_manifest_url",
+          "assets_manifest_sha256",
+        ],
+        [
+          "schema",
+          hasSchemaSet,
+          "edge_sqlite_migration",
+          "schema_manifest_url",
+          "schema_manifest_sha256",
+        ],
+      ] as const)
+    : ([
+        [
+          "worker",
+          hasWorkerBundle,
+          "edge_worker_bundle",
+          "worker_manifest_url",
+          "worker_manifest_sha256",
+        ],
+        [
+          "assets",
+          hasAssetsBundle,
+          "edge_static_asset_bundle",
+          "assets_manifest_url",
+          "assets_manifest_sha256",
+        ],
+        [
+          "schema",
+          hasSchemaSet,
+          "edge_sqlite_migration_set",
+          "schema_manifest_url",
+          "schema_manifest_sha256",
+        ],
+      ] as const);
+
+  for (const [
+    kind,
+    required,
+    resourceType,
+    urlVar,
+    shaVar,
+  ] of manifestRequirements) {
     const urlDefault = parsed.variables.get(urlVar)?.defaultString ?? null;
     const shaDefault = parsed.variables.get(shaVar)?.defaultString ?? null;
     if (required && (!urlDefault || !shaDefault)) {
@@ -2042,7 +3738,14 @@ export function auditModuleDirectory(
   return {
     tfFileCount: tfFiles.length,
     hasLockfile,
+    edgeProviderVersion,
     hasTakosumiManifest,
+    isStaticOnly,
+    htmlHandling,
+    notFoundHandling,
+    hasDeclaredAssetsBinding,
+    declaredResources,
+    declaredForms,
     rotatableResources,
     artifactPins,
     violations,
@@ -2177,23 +3880,39 @@ async function fetchDirectIdentityArtifact(
   return { ok: false, message: `failed to fetch ${url}` };
 }
 
-async function mapBounded<T, R>(
+export async function mapBounded<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
+  if (items.length === 0) return [];
   const results = new Array<R>(items.length);
   let cursor = 0;
+  let aborted = false;
+  let hasError = false;
+  let firstError: unknown;
   const workerCount = Math.max(1, Math.min(limit, items.length));
-  await Promise.all(
+  await Promise.allSettled(
     Array.from({ length: workerCount }, async () => {
-      while (cursor < items.length) {
+      while (!aborted && cursor < items.length) {
         const index = cursor;
         cursor += 1;
-        results[index] = await fn(items[index]!, index);
+        try {
+          results[index] = await fn(items[index]!, index);
+        } catch (error) {
+          if (!hasError) {
+            hasError = true;
+            firstError = error;
+          }
+          aborted = true;
+          return;
+        }
       }
     }),
   );
+  if (hasError) {
+    throw firstError;
+  }
   return results;
 }
 
@@ -2206,6 +3925,7 @@ export async function verifyArtifactManifests(
   fetchImpl: typeof fetch = fetch,
   concurrency = DEFAULT_ARTIFACT_CONCURRENCY,
   limits: ArtifactVerificationLimits = {},
+  inspection: ArtifactInspectionOptions = {},
 ): Promise<{
   readonly manifests: readonly VerifiedArtifactManifest[];
   readonly violations: readonly ConformanceViolation[];
@@ -2215,7 +3935,8 @@ export async function verifyArtifactManifests(
   const maxFileBytes = limits.maxFileBytes ?? MAX_ARTIFACT_FILE_BYTES;
   const maxAggregateBytes =
     limits.maxAggregateBytes ?? MAX_AGGREGATE_MANIFEST_BYTES;
-  const maxFiles = limits.maxFiles ?? MAX_MANIFEST_FILES;
+  const maxFiles =
+    limits.maxFiles ?? maxManifestFilesForEdgeVersion(inspection.edgeVersion);
   const retryOptions = {
     maxRetries: limits.maxRetries ?? DEFAULT_ARTIFACT_MAX_RETRIES,
     retryDelayMs: limits.retryDelayMs ?? DEFAULT_ARTIFACT_RETRY_DELAY_MS,
@@ -2296,17 +4017,26 @@ export async function verifyArtifactManifests(
       url?: unknown;
       sha256?: unknown;
       mediaType?: unknown;
+      moduleType?: unknown;
     }>;
 
     if (pin.kind === "worker") {
+      const entrypointEntry =
+        typeof parsedManifest.entrypoint === "string"
+          ? fileEntries.find(
+              (entry) => entry?.path === parsedManifest.entrypoint,
+            )
+          : undefined;
       if (
         typeof parsedManifest.entrypoint !== "string" ||
         validateManifestRelativePath(parsedManifest.entrypoint) !== null ||
-        !fileEntries.some((entry) => entry?.path === parsedManifest.entrypoint)
+        !entrypointEntry ||
+        (entrypointEntry.moduleType !== undefined &&
+          entrypointEntry.moduleType !== "esm")
       ) {
         violations.push({
           code: "worker_manifest_missing_entrypoint",
-          message: `${pin.url} entrypoint "${String(parsedManifest.entrypoint ?? "")}" does not match any valid file entry`,
+          message: `${pin.url} entrypoint "${String(parsedManifest.entrypoint ?? "")}" does not match any valid ESM file entry`,
         });
       }
     }
@@ -2328,6 +4058,13 @@ export async function verifyArtifactManifests(
       used: 0,
       limit: maxAggregateBytes,
     };
+
+    let capturedWorkerEntrypointText: string | null = null;
+    let capturedIndexHtmlText: string | null = null;
+    const workerEntrypointPath =
+      pin.kind === "worker" && typeof parsedManifest.entrypoint === "string"
+        ? parsedManifest.entrypoint
+        : null;
 
     const checkedFiles = await mapBounded(
       fileEntries,
@@ -2385,6 +4122,20 @@ export async function verifyArtifactManifests(
           }
           mediaType = entry.mediaType as string;
         }
+        if (pin.kind === "worker" && entry?.moduleType !== undefined) {
+          if (
+            typeof entry.moduleType !== "string" ||
+            !VALID_WORKER_MODULE_TYPES.has(entry.moduleType)
+          ) {
+            return {
+              ok: false,
+              violation: {
+                code: "artifact_file_invalid_module_type",
+                message: `${pin.url} file "${path}" has invalid moduleType "${String(entry.moduleType)}"`,
+              },
+            };
+          }
+        }
         const fileRes = await fetchDirectIdentityArtifact(
           fetchImpl,
           url,
@@ -2412,6 +4163,26 @@ export async function verifyArtifactManifests(
             },
           };
         }
+        if (
+          inspection.checkWorkerAssetsGuard &&
+          pin.kind === "worker" &&
+          workerEntrypointPath !== null &&
+          path === workerEntrypointPath
+        ) {
+          capturedWorkerEntrypointText = new TextDecoder("utf-8").decode(
+            fileRes.bytes,
+          );
+        }
+        if (
+          inspection.checkStaticHtmlRoutes &&
+          inspection.isStaticOnly &&
+          pin.kind === "assets" &&
+          path === "index.html"
+        ) {
+          capturedIndexHtmlText = new TextDecoder("utf-8").decode(
+            fileRes.bytes,
+          );
+        }
         return {
           ok: true,
           file: {
@@ -2430,6 +4201,47 @@ export async function verifyArtifactManifests(
     for (const outcome of checkedFiles) {
       if (outcome.ok) verifiedFiles.push(outcome.file);
       else violations.push(outcome.violation);
+    }
+
+    if (
+      inspection.checkWorkerAssetsGuard &&
+      !inspection.hasDeclaredAssetsBinding &&
+      pin.kind === "worker" &&
+      capturedWorkerEntrypointText !== null
+    ) {
+      const unguarded = detectUnguardedAssetsFetch(
+        capturedWorkerEntrypointText,
+      );
+      if (unguarded.length > 0) {
+        violations.push({
+          code: "unguarded_assets_binding_call",
+          message: `${pin.url} entrypoint calls ASSETS.fetch() without guarding missing env.ASSETS (${unguarded.length} occurrence(s))`,
+        });
+      }
+    }
+
+    const hostHandlesCleanHtml =
+      inspection.htmlHandling !== undefined &&
+      inspection.htmlHandling !== null &&
+      STATIC_HTML_HANDLING_AUTO_MODES.has(inspection.htmlHandling);
+
+    if (
+      inspection.checkStaticHtmlRoutes &&
+      inspection.isStaticOnly &&
+      !hostHandlesCleanHtml &&
+      pin.kind === "assets" &&
+      capturedIndexHtmlText !== null
+    ) {
+      const { brokenCleanRoutes } = detectMissingExtensionlessHtmlRoutes(
+        verifiedFiles.map((file) => file.path),
+        capturedIndexHtmlText,
+      );
+      if (brokenCleanRoutes.length > 0) {
+        violations.push({
+          code: "missing_extensionless_html_route",
+          message: `${pin.url} is missing extensionless HTML route aliases linked from index.html: ${brokenCleanRoutes.join(", ")}`,
+        });
+      }
     }
 
     manifests.push({
@@ -2455,6 +4267,7 @@ export async function checkListingConformance(
 ): Promise<ListingConformanceReport> {
   const resolveGitRefs = deps.resolveGitRefs ?? defaultResolveGitRefs;
   const checkoutSource = deps.checkoutSource ?? defaultCheckoutSource;
+  const auditModule = deps.auditModule ?? auditModuleDirectory;
   const fetchImpl = deps.fetchImpl ?? fetch;
   const violations: ConformanceViolation[] = [];
 
@@ -2473,7 +4286,13 @@ export async function checkListingConformance(
     ok: false,
     tfFileCount: 0,
     hasLockfile: false,
+    edgeProviderVersion: null,
     hasTakosumiManifest: false,
+    isStaticOnly: false,
+    htmlHandling: null,
+    notFoundHandling: null,
+    declaredResources: [],
+    declaredForms: [],
     rotatableResources: [],
     manifests: [],
     violations,
@@ -2535,14 +4354,74 @@ export async function checkListingConformance(
   }
 
   try {
-    const audit = auditModuleDirectory(checkout.repoDir, modulePath);
+    let audit: ModuleAuditResult;
+    try {
+      audit = auditModule(checkout.repoDir, modulePath, {
+        ...(deps.expectedEdgeProviderVersion !== undefined
+          ? { expectedEdgeProviderVersion: deps.expectedEdgeProviderVersion }
+          : {}),
+        ...(deps.allowedForms !== undefined
+          ? { allowedForms: deps.allowedForms }
+          : {}),
+      });
+    } catch (error) {
+      violations.push({
+        code: "module_audit_error",
+        message: `unexpected error auditing module "${modulePath}": ${error instanceof Error ? error.message : String(error)}`,
+      });
+      return failEarly(resolvedRef, resolvedCommit);
+    }
     violations.push(...audit.violations);
-    const artifactCheck = await verifyArtifactManifests(
-      audit.artifactPins,
-      fetchImpl,
-      deps.artifactConcurrency ?? DEFAULT_ARTIFACT_CONCURRENCY,
-      deps.artifactLimits,
-    );
+    const effectiveEdgeVersion =
+      deps.expectedEdgeProviderVersion ??
+      (deps.allowedForms &&
+      deps.allowedForms.size > 0 &&
+      [...deps.allowedForms].every((form) => form.endsWith("/2.0.0"))
+        ? "2.0.0"
+        : audit.edgeProviderVersion);
+    let artifactCheck: Awaited<ReturnType<typeof verifyArtifactManifests>>;
+    try {
+      artifactCheck = await verifyArtifactManifests(
+        audit.artifactPins,
+        fetchImpl,
+        deps.artifactConcurrency ?? DEFAULT_ARTIFACT_CONCURRENCY,
+        deps.artifactLimits,
+        {
+          checkWorkerAssetsGuard: deps.checkWorkerAssetsGuard ?? false,
+          checkStaticHtmlRoutes: deps.checkStaticHtmlRoutes ?? false,
+          isStaticOnly: audit.isStaticOnly,
+          htmlHandling: audit.htmlHandling ?? null,
+          notFoundHandling: audit.notFoundHandling,
+          hasDeclaredAssetsBinding: audit.hasDeclaredAssetsBinding ?? false,
+          edgeVersion: effectiveEdgeVersion,
+        },
+      );
+    } catch (error) {
+      violations.push({
+        code: "artifact_verification_error",
+        message: `unexpected error verifying artifacts for "${modulePath}": ${error instanceof Error ? error.message : String(error)}`,
+      });
+      return {
+        id: target.id,
+        git: target.git,
+        modulePath,
+        resolvedRef,
+        resolvedCommit,
+        ok: false,
+        tfFileCount: audit.tfFileCount,
+        hasLockfile: audit.hasLockfile,
+        edgeProviderVersion: audit.edgeProviderVersion,
+        hasTakosumiManifest: audit.hasTakosumiManifest,
+        isStaticOnly: audit.isStaticOnly,
+        htmlHandling: audit.htmlHandling ?? null,
+        notFoundHandling: audit.notFoundHandling,
+        declaredResources: audit.declaredResources,
+        declaredForms: audit.declaredForms,
+        rotatableResources: audit.rotatableResources,
+        manifests: [],
+        violations,
+      };
+    }
     violations.push(...artifactCheck.violations);
     return {
       id: target.id,
@@ -2553,7 +4432,13 @@ export async function checkListingConformance(
       ok: violations.length === 0,
       tfFileCount: audit.tfFileCount,
       hasLockfile: audit.hasLockfile,
+      edgeProviderVersion: audit.edgeProviderVersion,
       hasTakosumiManifest: audit.hasTakosumiManifest,
+      isStaticOnly: audit.isStaticOnly,
+      htmlHandling: audit.htmlHandling ?? null,
+      notFoundHandling: audit.notFoundHandling,
+      declaredResources: audit.declaredResources,
+      declaredForms: audit.declaredForms,
       rotatableResources: audit.rotatableResources,
       manifests: artifactCheck.manifests,
       violations,
@@ -2567,16 +4452,29 @@ export async function checkCatalogConformance(
   targets: readonly CatalogListingTarget[],
   deps: ConformanceDependencies = {},
 ): Promise<CatalogConformanceSummary> {
-  const visible = targets.filter(
-    (item) => (item.availability ?? "visible") === "visible",
+  const selected = deps.includeInDevelopment
+    ? targets.filter((item) => item.availability !== "hidden")
+    : targets.filter((item) => (item.availability ?? "visible") === "visible");
+  const skippedCount = targets.length - selected.length;
+  const rawConcurrency = deps.listingConcurrency ?? DEFAULT_LISTING_CONCURRENCY;
+  const listingConcurrency = Number.isSafeInteger(rawConcurrency)
+    ? Math.max(1, rawConcurrency)
+    : DEFAULT_LISTING_CONCURRENCY;
+  const effectiveDeps: ConformanceDependencies =
+    deps.artifactConcurrency !== undefined || listingConcurrency <= 1
+      ? deps
+      : {
+          ...deps,
+          artifactConcurrency: Math.min(
+            DEFAULT_ARTIFACT_CONCURRENCY,
+            Math.max(4, Math.floor(24 / listingConcurrency)),
+          ),
+        };
+  const listings = await mapBounded(selected, listingConcurrency, (target) =>
+    checkListingConformance(target, effectiveDeps),
   );
-  const skippedCount = targets.length - visible.length;
-  const listings: ListingConformanceReport[] = [];
-  for (const target of visible) {
-    listings.push(await checkListingConformance(target, deps));
-  }
   return {
-    ok: visible.length > 0 && listings.every((report) => report.ok),
+    ok: selected.length > 0 && listings.every((report) => report.ok),
     checkedCount: listings.length,
     skippedCount,
     listings,

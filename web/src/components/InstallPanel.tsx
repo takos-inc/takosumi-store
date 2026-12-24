@@ -8,9 +8,10 @@ import {
 import type { ListingV2 } from "../../../spec/v2/listing.ts";
 import type { Locale } from "../../../spec/api.ts";
 import { t } from "../lib/i18n.ts";
-import { buildInstallUrl } from "../lib/install-link.ts";
+import { buildInstallUrl, installHintKey } from "../lib/install-link.ts";
 import {
   clearTakosOrigin,
+  defaultTakosOrigin,
   DEFAULT_TAKOSUMI_ORIGIN,
   effectiveTakosOrigin,
   getTakosOrigin,
@@ -20,20 +21,26 @@ import {
 
 /**
  * The install call-to-action. The store never installs anything itself — it
- * builds a deep link to Takosumi's `/install` screen (defaulting to
- * `https://app.takosumi.com`, with an optional override for self-hosted
- * Takosumi origins kept in localStorage). Listings marked `in_development`
+ * opens the matching dashboard or a saved self-hosted destination.
+ * Listings marked `in_development`
  * disable the install CTA while keeping the repository link available.
  */
 export const InstallPanel: Component<{
   listing: ListingV2;
   locale: Locale;
+  refreshing: boolean;
 }> = (props) => {
+  const defaultOrigin = defaultTakosOrigin();
+  const defaultLabel = () =>
+    t(
+      defaultOrigin === DEFAULT_TAKOSUMI_ORIGIN
+        ? "openInTakosumi"
+        : "openInStaging",
+      props.locale,
+    );
   const [customOrigin, setCustomOrigin] = createSignal(getTakosOrigin());
   const [editing, setEditing] = createSignal(false);
-  const [draft, setDraft] = createSignal(
-    effectiveTakosOrigin(getTakosOrigin()),
-  );
+  const [draft, setDraft] = createSignal(effectiveTakosOrigin(customOrigin()));
   const [originErr, setOriginErr] = createSignal(false);
   const [copyStatus, setCopyStatus] = createSignal<"" | "copied" | "failed">(
     "",
@@ -48,9 +55,11 @@ export const InstallPanel: Component<{
 
   const targetOrigin = () => effectiveTakosOrigin(customOrigin());
   const isCustomOrigin = () =>
-    Boolean(customOrigin() && customOrigin() !== DEFAULT_TAKOSUMI_ORIGIN);
+    Boolean(customOrigin() && customOrigin() !== defaultOrigin);
 
+  let copyAttempt = 0;
   const clearCopyStatus = () => {
+    copyAttempt++;
     if (copyTimer) {
       clearTimeout(copyTimer);
       copyTimer = undefined;
@@ -62,15 +71,17 @@ export const InstallPanel: Component<{
     clearCopyStatus();
   });
   onCleanup(() => {
-    if (copyTimer) clearTimeout(copyTimer);
+    clearCopyStatus();
   });
 
   const installUrl = () =>
-    buildInstallUrl(
-      targetOrigin(),
-      props.listing,
-      new URL(window.location.href),
-    );
+    props.refreshing
+      ? undefined
+      : buildInstallUrl(
+          targetOrigin(),
+          props.listing,
+          new URL(window.location.href),
+        );
 
   const cancelEdit = () => {
     setDraft(targetOrigin());
@@ -83,7 +94,7 @@ export const InstallPanel: Component<{
     clearCopyStatus();
     clearTakosOrigin();
     setCustomOrigin("");
-    setDraft(DEFAULT_TAKOSUMI_ORIGIN);
+    setDraft(defaultOrigin);
     setOriginErr(false);
     setEditing(false);
     queueMicrotask(() => openLinkRef?.focus());
@@ -99,7 +110,7 @@ export const InstallPanel: Component<{
     const normalized = setTakosOrigin(raw);
     if (normalized) {
       clearCopyStatus();
-      setCustomOrigin(normalized === DEFAULT_TAKOSUMI_ORIGIN ? "" : normalized);
+      setCustomOrigin(normalized === defaultOrigin ? "" : normalized);
       setDraft(normalized);
       setOriginErr(false);
       setEditing(false);
@@ -113,12 +124,15 @@ export const InstallPanel: Component<{
   const copy = async () => {
     const url = installUrl();
     if (!url) return;
-    if (copyTimer) clearTimeout(copyTimer);
+    clearCopyStatus();
+    const attempt = copyAttempt;
     try {
       await navigator.clipboard.writeText(url);
+      if (attempt !== copyAttempt) return;
       setCopyStatus("copied");
       copyTimer = setTimeout(() => setCopyStatus(""), 2000);
     } catch {
+      if (attempt !== copyAttempt) return;
       setCopyStatus("failed");
       copyTimer = setTimeout(() => setCopyStatus(""), 3000);
     }
@@ -142,7 +156,7 @@ export const InstallPanel: Component<{
                 disabled
                 aria-disabled="true"
               >
-                {t("openInTakosumi", props.locale)}
+                {defaultLabel()}
               </button>
               <Show when={safeRepoUrl(props.listing.source.git)}>
                 {(href) => (
@@ -161,6 +175,9 @@ export const InstallPanel: Component<{
           </div>
         }
       >
+        <p class="install-hint">
+          {t(installHintKey(props.listing.source), props.locale)}
+        </p>
         <Show
           when={!editing()}
           fallback={
@@ -237,26 +254,58 @@ export const InstallPanel: Component<{
             <a
               ref={openLinkRef}
               class="btn btn-primary btn-lg"
+              aria-disabled={props.refreshing || undefined}
               href={installUrl()}
               target="_blank"
               rel="noreferrer noopener"
             >
               {isCustomOrigin()
-                ? t("openInTakos", props.locale)
-                : t("openInTakosumi", props.locale)}{" "}
+                ? t("openInTakos", props.locale).replace(
+                    "{host}",
+                    new URL(targetOrigin()).host,
+                  )
+                : defaultLabel()}{" "}
               ↗
             </a>
-            <button type="button" class="btn btn-secondary" onClick={copy}>
+            <Show when={isCustomOrigin() && !props.refreshing}>
+              <a
+                class="btn btn-secondary"
+                href={buildInstallUrl(
+                  defaultOrigin,
+                  props.listing,
+                  new URL(window.location.href),
+                )}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                {defaultLabel()} ↗
+              </a>
+            </Show>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              disabled={props.refreshing}
+              onClick={copy}
+              aria-describedby="install-target-origin"
+            >
               {copyStatus() === "copied"
                 ? t("copied", props.locale)
-                : t("copyLink", props.locale)}
+                : t(
+                    isCustomOrigin() ? "copySavedLink" : "copyLink",
+                    props.locale,
+                  )}
             </button>
           </div>
           <div class="install-target-row">
             <span class="install-target-label">
-              {t("installTarget", props.locale)}
+              {t(
+                isCustomOrigin() ? "savedTarget" : "installTarget",
+                props.locale,
+              )}
             </span>
-            <span class="install-target-origin mono">{targetOrigin()}</span>
+            <span id="install-target-origin" class="install-target-origin mono">
+              {targetOrigin()}
+            </span>
             <button
               ref={changeBtnRef}
               type="button"
@@ -283,7 +332,11 @@ export const InstallPanel: Component<{
           <span class="sr-only" aria-live="polite">
             {copyStatus() === "copied" ? t("copied", props.locale) : ""}
           </span>
-          <p class="install-hint">{t("installHint", props.locale)}</p>
+          <p class="install-hint">
+            {isCustomOrigin()
+              ? t("onceHint", props.locale)
+              : t("installHint", props.locale)}
+          </p>
         </Show>
       </Show>
     </div>

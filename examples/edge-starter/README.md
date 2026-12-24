@@ -1,13 +1,11 @@
-# Edge Counter - Minimal `takos-inc/edge` `1.0.1` Starter App
+# Edge Counter - Minimal `takos-inc/edge` `~> 2.0` Starter App
 
-A zero-config starter application demonstrating portable Edge deployment on Takoserver (`https://api.takoserver.com`) using `takos-inc/edge` `1.0.1` (`~> 1.0`).
+A zero-config starter application demonstrating portable Edge deployment on Takoform Edge hosts (for example, Takoserver at `https://api.takoserver.com`) using Edge Forms `2.0.0` (`registry.opentofu.org/takos-inc/edge` `~> 2.0`).
 
 ## What it deploys
 
-- `edge_module_worker`: portable Worker identity
-- `edge_kv_namespace` (`COUNTER`): persistent visit counter using the portable `edge.kv` facade
-- `edge_worker_bundle`, `edge_worker_version`, and `edge_worker_deployment`: immutable Worker bundle and live traffic route
-- `edge_worker_endpoint` (`depends_on = [edge_worker_deployment.app]`): canonical HTTPS URL (`launch_url`); `index.mjs` reads `request.url` origin directly
+- `edge_kv_namespace` (`COUNTER`): persistent visit counter using the standard `KVNamespace` binding
+- `edge_worker`: in-place blue/green Worker with `code.manifest` (`moduleType: "esm"`), `compatibility_date`, `vars`, `bindings.kv`, and Host-assigned canonical HTTPS URL (`launch_url`); `index.mjs` reads `request.url` origin directly
 
 ## Endpoints
 
@@ -18,9 +16,9 @@ A zero-config starter application demonstrating portable Edge deployment on Tako
 
 ## CLI quickstart
 
-`ModuleWorker` and `EdgeKVNamespace` are metered resources on Takoserver, so `takos-inc/edge` `1.0.1` requires an active Allowance ID (`TAKOFORM_ALLOWANCE_ID`) alongside your Host endpoint and token, even when running strictly within Takoserver's `$1.50/month` free credit.
+`Worker` and `KVNamespace` are metered resources on Takoform Edge hosts such as Takoserver, so `takos-inc/edge` `~> 2.0` requires an active Allowance ID (`TAKOFORM_ALLOWANCE_ID`) with an explicit spending cap alongside your Host endpoint and token.
 
-1. Sign in to Takoserver (`https://takoserver.com/account`) to copy your Host token (`TAKOFORM_TOKEN`) and either copy an existing Allowance ID or create one via the Allowances API:
+1. Sign in to your Takoform Edge host (for example, Takoserver at `https://takoserver.com/account`) to copy your Host token (`TAKOFORM_TOKEN`) and either copy an existing Allowance ID or create one via the Allowances API:
 
 ```bash
 export TAKOFORM_ENDPOINT="https://api.takoserver.com"
@@ -33,7 +31,7 @@ curl -fsS -X POST "${TAKOFORM_ENDPOINT}/takoform/v1/allowances" \
   -d '{
     "method": "https://takoserver.com/payment-methods/org-wallet/1.0.0",
     "asset": "USD",
-    "maxAmount": "1.50",
+    "maxAmount": "5.00",
     "clientReference": "edge-starter"
   }'
 ```

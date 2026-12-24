@@ -1,0 +1,11 @@
+{
+  "entrypoint": "index.mjs",
+  "files": [
+    {
+      "path": "index.mjs",
+      "url": "https://raw.githubusercontent.com/takos-inc/takosumi-store/main/web/public/artifacts/edge-starter/v2.0.0/index.mjs",
+      "sha256": "b9dd8ac1e66241bb4e81232ea3f0d1c88dc795166b69bea761531279490cba4c",
+      "moduleType": "esm"
+    }
+  ]
+}

@@ -542,7 +542,7 @@ async function main(): Promise<void> {
     !sqlA.includes("'tako/edge-starter'") ||
     !sqlA.includes("'examples/edge-starter'") ||
     !sqlA.includes("'tako/yurucommu'") ||
-    !sqlA.includes("'deploy/takoform-edge-v1'") ||
+    !sqlA.includes("'deploy/takoform-edge-v2'") ||
     !sqlA.includes("'edge'") ||
     !sqlA.includes("'in_development'")
   ) {

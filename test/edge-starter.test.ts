@@ -3,6 +3,10 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  auditModuleDirectory,
+  SUPPORTED_EDGE_FORMS_BY_VERSION,
+} from "../scripts/catalog-conformance.ts";
+import {
   EDGE_STARTER_DEFAULT_BASE_URL,
   EDGE_STARTER_FORM_URL,
   syncEdgeStarterArtifacts,
@@ -10,6 +14,7 @@ import {
 import { t, type StringKey } from "../web/src/lib/i18n.ts";
 import {
   DEFAULT_TAKOSUMI_ORIGIN,
+  defaultTakosOrigin,
   effectiveTakosOrigin,
   getTakosOrigin,
   normalizeTakosOrigin,
@@ -65,13 +70,19 @@ function makePortableEdgeKv() {
   };
 }
 
-describe("Edge 1.0.0 Starter App", () => {
-  test("checked-in public artifacts and OpenTofu defaults stay aligned with WorkerBundle/1.0.0", async () => {
+describe("Edge 2.0.0 Starter App", () => {
+  test("checked-in public artifacts and OpenTofu defaults stay aligned with Worker/2.0.0", async () => {
     const built = await syncEdgeStarterArtifacts({ check: true });
     expect(built.form).toBe(EDGE_STARTER_FORM_URL);
     expect(built.manifestUrl).toBe(
       `${EDGE_STARTER_DEFAULT_BASE_URL}worker-manifest.json`,
     );
+    const parsedManifest = JSON.parse(built.manifestJson) as {
+      entrypoint: string;
+      files: Array<{ path: string; moduleType?: string; sha256: string }>;
+    };
+    expect(parsedManifest.entrypoint).toBe("index.mjs");
+    expect(parsedManifest.files[0]?.moduleType).toBe("esm");
 
     const variablesTf = await readFile(
       resolve(root, "examples/edge-starter/variables.tf"),
@@ -84,10 +95,28 @@ describe("Edge 1.0.0 Starter App", () => {
       resolve(root, "examples/edge-starter/main.tf"),
       "utf8",
     );
-    expect(mainTf).toMatch(
-      /resource\s+"edge_worker_endpoint"\s+"app"\s*\{[\s\S]*?depends_on\s*=\s*\[edge_worker_deployment\.app\]/u,
-    );
-    expect(mainTf).not.toContain("edge_worker_endpoint.app.url");
+    expect(mainTf).toContain('version = "~> 2.0"');
+    expect(mainTf).toContain('resource "edge_kv_namespace" "counter"');
+    expect(mainTf).toContain('resource "edge_worker" "app"');
+    for (const v1Marker of [
+      "edge_module_worker",
+      "edge_worker_bundle",
+      "edge_worker_version",
+      "edge_worker_deployment",
+      "edge_worker_endpoint",
+      "vars_json",
+      "kv_bindings",
+      "create_before_destroy",
+    ]) {
+      expect(mainTf).not.toContain(v1Marker);
+    }
+
+    const audit = await auditModuleDirectory(root, "examples/edge-starter", {
+      expectedEdgeProviderVersion: "2.0.0",
+      allowedForms: SUPPORTED_EDGE_FORMS_BY_VERSION["2.0.0"],
+    });
+    expect(audit.declaredForms).toEqual(["KVNamespace/2.0.0", "Worker/2.0.0"]);
+    expect(audit.violations).toEqual([]);
 
     const manifest = JSON.parse(
       await readFile(resolve(root, ".well-known/takosumi.json"), "utf8"),
@@ -117,6 +146,14 @@ describe("Edge 1.0.0 Starter App", () => {
       "worker_manifest_sha256",
     ]);
     expect(mod!.interfaces[0]?.spec.inputs.url.outputName).toBe("launch_url");
+
+    const readme = await readFile(
+      resolve(root, "examples/edge-starter/README.md"),
+      "utf8",
+    );
+    expect(readme.toLowerCase()).not.toContain("free tier");
+    expect(readme.toLowerCase()).not.toContain("free credit");
+    expect(readme).not.toContain("$1.50");
   });
 
   test("worker handles portable ArrayBuffer edge.kv reads/writes, API, healthz, url.origin fallback, and HTML escaping", async () => {
@@ -194,6 +231,25 @@ describe("Store Web UI launch UX copy", () => {
     );
     expect(t("openInTakosumi", "ja")).toContain("app.takosumi.com");
     expect(t("openInTakosumi", "en")).toContain("app.takosumi.com");
+  });
+
+  test("the official staging Store opens staging while saved destinations stay explicit", () => {
+    const staging = "https://store-staging.takosumi.com";
+    const dashboard = "https://app-staging.takosumi.com";
+    expect(defaultTakosOrigin(staging)).toBe(dashboard);
+    expect(effectiveTakosOrigin("", staging)).toBe(dashboard);
+    expect(effectiveTakosOrigin("invalid", staging)).toBe(dashboard);
+    expect(effectiveTakosOrigin("https://own.example/", staging)).toBe(
+      "https://own.example",
+    );
+    for (const origin of [
+      "https://store.takosumi.com",
+      staging + ".example",
+      staging + ":8080",
+      "http://store-staging.takosumi.com",
+    ]) {
+      expect(defaultTakosOrigin(origin)).toBe(DEFAULT_TAKOSUMI_ORIGIN);
+    }
   });
 
   test("hardens localStorage origin reads and repository URLs against unsafe schemes and corrupt values", () => {

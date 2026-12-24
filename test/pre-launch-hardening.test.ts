@@ -683,7 +683,7 @@ describe("moderation report client, footer links, OGP/HTML/copy polish, and edge
     }
   });
 
-  test("removes Capsule jargon, inline scripts, and UI em-dashes while documenting edge 1.0.1 Allowance creation", () => {
+  test("removes Capsule jargon, inline scripts, and UI em-dashes while documenting edge ~> 2.0 Allowance creation", () => {
     const html = readFileSync(resolve(repoRoot, "web/index.html"), "utf8");
     expect(html).not.toMatch(/capsule/iu);
     expect(html).toContain('<script src="/theme-init.js"></script>');
@@ -723,7 +723,7 @@ describe("moderation report client, footer links, OGP/HTML/copy polish, and edge
       resolve(repoRoot, "examples/edge-starter/README.md"),
       "utf8",
     );
-    expect(starterReadme).toContain("1.0.1");
+    expect(starterReadme).toContain("~> 2.0");
     expect(starterReadme).toContain("/takoform/v1/allowances");
     expect(starterReadme).toContain(
       "https://takoserver.com/payment-methods/org-wallet/1.0.0",

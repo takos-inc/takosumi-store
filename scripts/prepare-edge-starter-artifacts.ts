@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 export const EDGE_STARTER_ENTRYPOINT = "index.mjs";
-export const EDGE_STARTER_VERSION = "v1.0.0";
+export const EDGE_STARTER_VERSION = "v2.0.0";
 export const EDGE_STARTER_SOURCE_PATH = join(
   repoRoot,
   "examples",
@@ -25,9 +25,9 @@ export const EDGE_STARTER_PUBLIC_DIR = join(
   "edge-starter",
   EDGE_STARTER_VERSION,
 );
-export const EDGE_STARTER_DEFAULT_BASE_URL = `https://store.takosumi.com/artifacts/edge-starter/${EDGE_STARTER_VERSION}/`;
+export const EDGE_STARTER_DEFAULT_BASE_URL = `https://raw.githubusercontent.com/takos-inc/takosumi-store/main/web/public/artifacts/edge-starter/${EDGE_STARTER_VERSION}/`;
 export const EDGE_STARTER_FORM_URL =
-  "https://edge.forms.takoform.com/forms/WorkerBundle/1.0.0/";
+  "https://edge.forms.takoform.com/forms/Worker/2.0.0/";
 
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -124,13 +124,13 @@ export async function buildEdgeStarterManifest(
         path: EDGE_STARTER_ENTRYPOINT,
         url: workerUrl,
         sha256: workerSha256,
-        mediaType: "application/javascript+module",
+        moduleType: "esm",
       },
     ],
   };
   const manifestJson = JSON.stringify(manifestObj, null, 2) + "\n";
   if (Buffer.byteLength(manifestJson, "utf8") > MAX_MANIFEST_BYTES) {
-    throw new Error("WorkerBundle/1.0.0 manifest exceeds 1 MiB");
+    throw new Error("Worker/2.0.0 manifest exceeds 1 MiB");
   }
 
   const manifestUrl = new URL("worker-manifest.json", root).href;
