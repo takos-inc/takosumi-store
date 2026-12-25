@@ -32,6 +32,7 @@ import { listings } from "../src/backend/db/schema.ts";
 import { rehostListingIcon } from "../src/backend/lib/icon-rehost.ts";
 import { validatePublishInput } from "../src/backend/lib/listing-validate.ts";
 import type { Listing, LocalizedText } from "../spec/listing.ts";
+import { isImmutableGitRef } from "./catalog-conformance.ts";
 import {
   officialListingMetadataOverrides,
   officialListingSource,
@@ -66,6 +67,15 @@ export interface OfficialSource {
   readonly slug: string;
   readonly git: string;
   readonly path: string;
+  /**
+   * Immutable Git commit SHA (40 lowercase hex chars) verified against the
+   * repository's release tag. Stays strictly in the Store operator/conformance
+   * manifest and is never emitted on the TCS v1/v2 wire shape (`source: { git, path }`),
+   * which forbids `source.ref` so listings never become install authority.
+   */
+  readonly ref: string;
+  /** Human-readable verified SemVer tag corresponding to `ref`. */
+  readonly releaseTag: string;
   readonly availability: OfficialAvailability;
   readonly display: ListingDisplay;
 }
@@ -76,6 +86,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "edge-starter",
     git: "https://github.com/takos-inc/takosumi-store.git",
     path: "examples/edge-starter",
+    ref: "ae3838760248a6543e517cc5aa49fd5adc76fffc",
+    releaseTag: "v0.2.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -97,6 +109,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "yurucommu",
     git: "https://github.com/takos-inc/yurucommu.git",
     path: "deploy/takoform-edge-v2",
+    ref: "8513ad78a68121133497050c492db1e0f8457985",
+    releaseTag: "v2.5.5",
     availability: "visible",
     display: {
       kind: "worker",
@@ -118,6 +132,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "excalidraw",
     git: "https://github.com/takos-inc/excalidraw.git",
     path: "deploy/takoform-edge-v2",
+    ref: "0b8b21e784e88e63bbb06d8a395aba40f7142d97",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -139,6 +155,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "omni-tools",
     git: "https://github.com/takos-inc/omni-tools.git",
     path: "deploy/takoform-edge-v2",
+    ref: "3564c7a55ef062f7b86f8f3320487b85b35e0bab",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -160,6 +178,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "homer",
     git: "https://github.com/takos-inc/homer.git",
     path: "deploy/takoform-edge-v2",
+    ref: "6e8fc8e4630cd8fcf20e1b7f8e9388878e3440c7",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -181,6 +201,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "mermaid-live-editor",
     git: "https://github.com/takos-inc/mermaid-live-editor.git",
     path: "deploy/takoform-edge-v2",
+    ref: "ad1cbac51cd318e279f21f8c8ae1f53e92329ccc",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -202,6 +224,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "piskel",
     git: "https://github.com/takos-inc/piskel.git",
     path: "deploy/takoform-edge-v2",
+    ref: "8e90e09e145ef83113e40ee161fdd1a2d8901995",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -223,6 +247,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "minipaint",
     git: "https://github.com/takos-inc/miniPaint.git",
     path: "deploy/takoform-edge-v2",
+    ref: "670edfbc1fe96433f4a1e9e7bc77ab380b917e60",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -244,6 +270,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "sqlime",
     git: "https://github.com/takos-inc/sqlime.git",
     path: "deploy/takoform-edge-v2",
+    ref: "1e813bd07c32f1311e7a8ef7ce3da53fd29035a3",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -265,6 +293,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "dashy",
     git: "https://github.com/takos-inc/dashy.git",
     path: "deploy/takoform-edge-v2",
+    ref: "9dbff5b910bce422f72b1205a7d63ad449a2a209",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -286,6 +316,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "json-crack",
     git: "https://github.com/takos-inc/jsoncrack.com.git",
     path: "deploy/takoform-edge-v2",
+    ref: "7baa044d594c00d0cd43092fc104ba9b323b9e07",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -307,6 +339,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "keeweb",
     git: "https://github.com/takos-inc/keeweb.git",
     path: "deploy/takoform-edge-v2",
+    ref: "6a1599c35a6e3685f51be7a8ec779ef8c28fd64a",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -328,6 +362,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "yurumeet",
     git: "https://github.com/takos-inc/yurumeet.git",
     path: "deploy/takoform-edge-v2",
+    ref: "a171874aebbb00dcd0c363a1001ba94a93f541b1",
+    releaseTag: "v0.2.2",
     availability: "visible",
     display: {
       kind: "worker",
@@ -349,6 +385,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos",
     git: "https://github.com/takos-inc/takos.git",
     path: "deploy/takoform-edge-v2",
+    ref: "bf836fc904e58d84ab94f181aeada867ef402d3f",
+    releaseTag: "v0.12.9",
     availability: "visible",
     display: {
       kind: "worker",
@@ -370,6 +408,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-office",
     git: "https://github.com/takos-inc/takos-office.git",
     path: "deploy/takoform-edge-v2",
+    ref: "b84e8893568d3d2f1d5c6cb76eef80d0fc868515",
+    releaseTag: "v0.3.4",
     availability: "visible",
     display: {
       kind: "worker",
@@ -391,6 +431,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-storage",
     git: "https://github.com/takos-inc/takos-storage.git",
     path: "deploy/takoform-edge-v2",
+    ref: "27a5d816af682c233fb2405016825c73b4155a56",
+    releaseTag: "v0.3.4",
     availability: "visible",
     display: {
       kind: "storage",
@@ -412,6 +454,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "vyline",
     git: "https://github.com/takos-inc/vyline.git",
     path: "deploy/takoform-edge-v2",
+    ref: "e67777814ee310e26e49a6d33f0d5ec4f7bf5607",
+    releaseTag: "v2.2.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -433,6 +477,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "cyberchef",
     git: "https://github.com/takos-inc/cyberchef.git",
     path: "deploy/takoform-edge-v2",
+    ref: "62527151a084f612bdc663afa7dec2138c3e2f6a",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -454,6 +500,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "swagger-editor",
     git: "https://github.com/takos-inc/swagger-editor.git",
     path: "deploy/takoform-edge-v2",
+    ref: "6739e5705e9ecc1cefafbc49a78a4e661e483e22",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -475,6 +523,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "pdfjs",
     git: "https://github.com/takos-inc/pdfjs.git",
     path: "deploy/takoform-edge-v2",
+    ref: "0415e3cb0879ba079affc7d7938687b082daa558",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -496,6 +546,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "regex-vis",
     git: "https://github.com/takos-inc/regex-vis.git",
     path: "deploy/takoform-edge-v2",
+    ref: "360fd4035bbfcf0ff778e943e1331609b22bc75c",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -517,6 +569,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "netron",
     git: "https://github.com/takos-inc/netron.git",
     path: "deploy/takoform-edge-v2",
+    ref: "e5df0793340449299de140a1a02734c491a19e45",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -538,6 +592,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "svgomg",
     git: "https://github.com/takos-inc/svgomg.git",
     path: "deploy/takoform-edge-v2",
+    ref: "6aae36156ec0e454e3ce6d7eeabe9e1220edbfef",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -559,6 +615,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "vega-editor",
     git: "https://github.com/takos-inc/vega-editor.git",
     path: "deploy/takoform-edge-v2",
+    ref: "24b0bba601d1ddbeeeda1be6dc7f078fd5173187",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -580,6 +638,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "super-productivity",
     git: "https://github.com/takos-inc/super-productivity.git",
     path: "deploy/takoform-edge-v2",
+    ref: "c1f10dd0480348c1ff866d7b907f5bf63fbe7793",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -601,6 +661,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "tiddlywiki",
     git: "https://github.com/takos-inc/tiddlywiki.git",
     path: "deploy/takoform-edge-v2",
+    ref: "d0d50fe04c85ce9d17ad2d62d385e3079578e6a5",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -622,6 +684,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "beepbox",
     git: "https://github.com/takos-inc/beepbox.git",
     path: "deploy/takoform-edge-v2",
+    ref: "05403aceb4c81df39254204cbad820982f3e8e90",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -643,6 +707,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-notes",
     git: "https://github.com/takos-inc/takos-notes.git",
     path: "deploy/takoform-edge-v2",
+    ref: "0e4f8b33aeed6faf07511533ba1f98ccd6d05f4a",
+    releaseTag: "v0.3.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -664,6 +730,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-links",
     git: "https://github.com/takos-inc/takos-links.git",
     path: "deploy/takoform-edge-v2",
+    ref: "1d62aee552fd92bce5a3568e57f2de6abd54ebbb",
+    releaseTag: "v0.3.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -685,6 +753,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-drop",
     git: "https://github.com/takos-inc/takos-drop.git",
     path: "deploy/takoform-edge-v2",
+    ref: "87537c66bcf4335b3f79f6d06a3507294e2e87be",
+    releaseTag: "v0.3.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -706,6 +776,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-tasks",
     git: "https://github.com/takos-inc/takos-tasks.git",
     path: "deploy/takoform-edge-v2",
+    ref: "c83ed2e957dce9ea89ef868ed98293cb8c325d84",
+    releaseTag: "v0.2.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -727,6 +799,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-forms",
     git: "https://github.com/takos-inc/takos-forms.git",
     path: "deploy/takoform-edge-v2",
+    ref: "28ac5f610cdca58631f8091ca2d833f63c3fbdaa",
+    releaseTag: "v0.2.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -748,6 +822,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-rss",
     git: "https://github.com/takos-inc/takos-rss.git",
     path: "deploy/takoform-edge-v2",
+    ref: "6d323fd12f649649ce8486b01678142c8e8fb117",
+    releaseTag: "v0.2.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -769,6 +845,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-analytics",
     git: "https://github.com/takos-inc/takos-analytics.git",
     path: "deploy/takoform-edge-v2",
+    ref: "ad3edba32c73d20ea1e29b0143657e61c3ac9f13",
+    releaseTag: "v0.2.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -790,6 +868,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "scalar-api",
     git: "https://github.com/takos-inc/scalar-api.git",
     path: "deploy/takoform-edge-v2",
+    ref: "77748f7e188314ea4b0339f0abfdcfcbd2c35f55",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -811,6 +891,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "graphiql",
     git: "https://github.com/takos-inc/graphiql.git",
     path: "deploy/takoform-edge-v2",
+    ref: "0c4e7d46e71371582d425d98604240a25318b3c8",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -832,6 +914,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "diff-studio",
     git: "https://github.com/takos-inc/diff-studio.git",
     path: "deploy/takoform-edge-v2",
+    ref: "74db0dbfb657f03ff883d01ba15c5f370389a574",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -853,6 +937,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "nomnoml",
     git: "https://github.com/takos-inc/nomnoml.git",
     path: "deploy/takoform-edge-v2",
+    ref: "e17d252ec694563ad8d8a7d8d94b5ed7a80aade1",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -874,6 +960,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "reveal-studio",
     git: "https://github.com/takos-inc/reveal-studio.git",
     path: "deploy/takoform-edge-v2",
+    ref: "43d3bfa59132847afb5cf694f29780e18c184d7f",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -895,6 +983,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "markmap",
     git: "https://github.com/takos-inc/markmap.git",
     path: "deploy/takoform-edge-v2",
+    ref: "392be11b00dc788e65e914a940ee65437531c1cd",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -916,6 +1006,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "css-grid-studio",
     git: "https://github.com/takos-inc/css-grid-studio.git",
     path: "deploy/takoform-edge-v2",
+    ref: "29a8872c0a37495e4c6bc29842dbf3d7134885ec",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -937,6 +1029,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "gltf-viewer",
     git: "https://github.com/takos-inc/gltf-viewer.git",
     path: "deploy/takoform-edge-v2",
+    ref: "64e2d32e4dac4628c8933cbab6680116f35ae913",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -958,6 +1052,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "font-inspector",
     git: "https://github.com/takos-inc/font-inspector.git",
     path: "deploy/takoform-edge-v2",
+    ref: "ce7735ac3bb85c0731b1e5d5ad8f8380890a952f",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -979,6 +1075,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "oklch-studio",
     git: "https://github.com/takos-inc/oklch-studio.git",
     path: "deploy/takoform-edge-v2",
+    ref: "292ec98051a7f08bd5b4f1cfc203000ebe98c8d8",
+    releaseTag: "v2.0.0",
     availability: "visible",
     display: {
       kind: "worker",
@@ -1007,6 +1105,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-git",
     git: "https://github.com/takos-inc/takos-git.git",
     path: "deploy/takoform-edge-v2",
+    ref: "59e68201e5eba3f9dec8101badf33f2677f9050c",
+    releaseTag: "v0.6.1",
     availability: "visible",
     display: {
       kind: "storage",
@@ -1028,6 +1128,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-computer",
     git: "https://github.com/takos-inc/takos-computer.git",
     path: "deploy/takoform-edge-v2",
+    ref: "8113dd84ad1743e95ec30193dc9bc52d9efbea6b",
+    releaseTag: "v2.2.1",
     availability: "in_development",
     display: {
       kind: "worker",
@@ -1038,15 +1140,15 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
       suggestedName: "takos-computer",
       name: t("Takos Computer", "Takos Computer"),
       description: t(
-        "ContainerService/1.0.0 上で scale-to-zero 動作する、AI エージェント向けの Linux サンドボックス実行環境と MCP サーバです。",
-        "A scale-to-zero Linux sandbox execution environment and Streamable HTTP MCP server for AI agents targeting Takoform Edge ContainerService/1.0.0.",
+        "Container/2.0.0 上で scale-to-zero 動作する、AI エージェント向けの Linux サンドボックス実行環境と MCP サーバです。",
+        "A scale-to-zero Linux sandbox execution environment and Streamable HTTP MCP server for AI agents targeting Takoform Edge Container/2.0.0.",
       ),
       badge: t("開発中", "In development"),
     },
   },
 ];
 
-function rawGithubUrl(source: OfficialSource, filePath: string): string {
+export function rawGithubUrl(source: OfficialSource, filePath: string): string {
   const url = new URL(source.git);
   const parts = url.pathname
     .replace(/\/+$/u, "")
@@ -1056,7 +1158,12 @@ function rawGithubUrl(source: OfficialSource, filePath: string): string {
   if (url.hostname !== "github.com" || parts.length < 2) {
     throw new Error(`unsupported official git URL: ${source.git}`);
   }
-  return `https://raw.githubusercontent.com/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/HEAD/${filePath
+  if (!isImmutableGitRef(source.ref)) {
+    throw new Error(
+      `official source ${source.scope}/${source.slug} must pin an immutable git ref (got ${JSON.stringify(source.ref)})`,
+    );
+  }
+  return `https://raw.githubusercontent.com/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/${encodeURIComponent(source.ref)}/${filePath
     .replace(/^\.?\//u, "")
     .split("/")
     .map(encodeURIComponent)
@@ -1199,7 +1306,7 @@ async function officialIconUrl(
     origin:
       process.env.TAKOSUMI_STORE_PUBLIC_ORIGIN?.trim() ||
       "https://store.takosumi.com",
-    source: { git: source.git },
+    source: { git: source.git, ref: source.ref },
     discoverWhenMissing: true,
   });
 }

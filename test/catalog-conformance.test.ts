@@ -15,6 +15,7 @@ import {
   extractHclExecutableCode,
   extractLifecycleBlocks,
   fetchVisibleListingsFromStore,
+  isImmutableGitRef,
   mapBounded,
   parseHclAssignments,
   parseLockfileProviders,
@@ -1713,6 +1714,7 @@ resource "edge_container" "runner" {
       listingFilter: null,
       json: false,
       includeInDevelopment: false,
+      requireImmutableRef: false,
       concurrency: 4,
       edgeVersion: "2.0.0",
     });
@@ -1723,6 +1725,7 @@ resource "edge_container" "runner" {
         "6",
         "--edge-version=1.0.1",
         "--include-in-development",
+        "--require-immutable-ref",
         "--listing",
         "tako/yurucommu",
         "--json",
@@ -1732,6 +1735,7 @@ resource "edge_container" "runner" {
       listingFilter: "tako/yurucommu",
       json: true,
       includeInDevelopment: true,
+      requireImmutableRef: true,
       concurrency: 6,
       edgeVersion: "1.0.1",
     });
@@ -1740,6 +1744,7 @@ resource "edge_container" "runner" {
       listingFilter: null,
       json: false,
       includeInDevelopment: false,
+      requireImmutableRef: false,
       concurrency: 4,
       edgeVersion: "2.0.0",
     });
@@ -1748,6 +1753,7 @@ resource "edge_container" "runner" {
       listingFilter: null,
       json: false,
       includeInDevelopment: false,
+      requireImmutableRef: false,
       concurrency: 4,
       edgeVersion: "2.0.0",
     });
@@ -3212,4 +3218,168 @@ resource "edge_worker" "app" {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("catalog conformance — immutable Git ref enforcement", () => {
+  test("isImmutableGitRef accepts 40-char commit SHAs and SemVer tags and rejects mutable refs", () => {
+    for (const valid of [
+      "ae3838760248a6543e517cc5aa49fd5adc76fffc",
+      "0".repeat(40),
+      "v0.2.0",
+      "v2.5.5",
+      "v1.0.0-rc.1",
+      "refs/tags/v2.0.0",
+    ]) {
+      expect(isImmutableGitRef(valid)).toBe(true);
+    }
+
+    for (const invalid of [
+      undefined,
+      null,
+      "",
+      "   ",
+      "HEAD",
+      "head",
+      "main",
+      "master",
+      "develop",
+      "refs/heads/main",
+      "refs/heads/v2.0.0",
+      "feature/foo",
+      "latest",
+      "v2.0",
+      "AE3838760248A6543E517CC5AA49FD5ADC76FFFC",
+      "ae3838760248",
+      " ae3838760248a6543e517cc5aa49fd5adc76fffc ",
+      "--upload-pack=sh",
+    ]) {
+      expect(isImmutableGitRef(invalid)).toBe(false);
+    }
+  });
+
+  test("requireImmutableRef fails closed before calling git hooks on missing or mutable refs", async () => {
+    let resolveCalled = false;
+    for (const badRef of [undefined, "", "HEAD", "main", "refs/heads/main"]) {
+      const report = await checkListingConformance(
+        {
+          id: "tako/test-app",
+          git: "https://github.com/takos-inc/test-app.git",
+          path: "deploy/takoform-edge-v2",
+          ...(badRef !== undefined ? { ref: badRef } : {}),
+        },
+        {
+          requireImmutableRef: true,
+          resolveGitRefs: async () => {
+            resolveCalled = true;
+            return [];
+          },
+        },
+      );
+      expect(report.ok).toBe(false);
+      expect(report.violations.map((v) => v.code)).toContain(
+        "mutable_or_missing_git_ref",
+      );
+    }
+    expect(resolveCalled).toBe(false);
+
+    const summary = await checkCatalogConformance(
+      [
+        {
+          id: "tako/unpinned",
+          git: "https://github.com/takos-inc/unpinned.git",
+          path: "deploy/takoform-edge-v2",
+          availability: "visible",
+        },
+      ],
+      {
+        requireImmutableRef: true,
+        resolveGitRefs: async () => {
+          resolveCalled = true;
+          return [];
+        },
+      },
+    );
+    expect(summary.ok).toBe(false);
+    expect(summary.listings[0]?.violations.map((v) => v.code)).toContain(
+      "mutable_or_missing_git_ref",
+    );
+    expect(resolveCalled).toBe(false);
+  });
+
+  test("requireImmutableRef accepts an exact 40-char commit SHA or verified SemVer tag", () =>
+    withTempRepo(async (repoDir) => {
+      const modDir = join(repoDir, "deploy/takoform-edge-v2");
+      await mkdir(modDir, { recursive: true });
+      await writeFile(
+        join(modDir, ".terraform.lock.hcl"),
+        `provider "registry.opentofu.org/takos-inc/edge" {\n  version = "2.0.0"\n}\n`,
+      );
+      await writeFile(
+        join(modDir, "main.tf"),
+        `
+terraform {
+  required_providers {
+    edge = {
+      source  = "registry.opentofu.org/takos-inc/edge"
+      version = "~> 2.0"
+    }
+  }
+}
+resource "edge_kv_namespace" "store" {
+  name = "demo-kv"
+}
+`,
+      );
+      const pinnedSha = "a".repeat(40);
+      const bySha = await checkListingConformance(
+        {
+          id: "tako/pinned-sha",
+          git: "https://github.com/takos-inc/pinned-sha.git",
+          path: "deploy/takoform-edge-v2",
+          ref: pinnedSha,
+        },
+        {
+          requireImmutableRef: true,
+          expectedEdgeProviderVersion: "2.0.0",
+          allowedForms: SUPPORTED_EDGE_FORMS_BY_VERSION["2.0.0"],
+          resolveGitRefs: async () => [
+            { ref: "refs/heads/main", commit: "b".repeat(40) },
+          ],
+          checkoutSource: async (_git, ref, commit) => {
+            expect(ref).toBe(pinnedSha);
+            expect(commit).toBe(pinnedSha);
+            return { repoDir, cleanup: () => {} };
+          },
+        },
+      );
+      expect(bySha.ok).toBe(true);
+      expect(bySha.resolvedRef).toBe(pinnedSha);
+      expect(bySha.resolvedCommit).toBe(pinnedSha);
+
+      const byTag = await checkListingConformance(
+        {
+          id: "tako/pinned-tag",
+          git: "https://github.com/takos-inc/pinned-tag.git",
+          path: "deploy/takoform-edge-v2",
+          ref: "v2.5.5",
+        },
+        {
+          requireImmutableRef: true,
+          expectedEdgeProviderVersion: "2.0.0",
+          allowedForms: SUPPORTED_EDGE_FORMS_BY_VERSION["2.0.0"],
+          resolveGitRefs: async () => [
+            { ref: "refs/tags/v2.5.5", commit: "c".repeat(40) },
+            { ref: "refs/tags/v2.5.5^{}", commit: pinnedSha },
+          ],
+          checkoutSource: async (_git, ref, commit) => {
+            expect(ref).toBe("v2.5.5");
+            expect(commit).toBe(pinnedSha);
+            return { repoDir, cleanup: () => {} };
+          },
+        },
+      );
+      expect(byTag.ok).toBe(true);
+      expect(byTag.resolvedRef).toBe("v2.5.5");
+      expect(byTag.resolvedCommit).toBe(pinnedSha);
+    }));
 });

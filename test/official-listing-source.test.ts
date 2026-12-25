@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { installHintKey } from "../web/src/lib/install-link.ts";
-import { OFFICIAL_SOURCES } from "../scripts/load-official-listings.ts";
+import { isImmutableGitRef } from "../scripts/catalog-conformance.ts";
+import {
+  OFFICIAL_SOURCES,
+  rawGithubUrl,
+} from "../scripts/load-official-listings.ts";
 import {
   officialListingMetadataOverrides,
   officialListingSource,
@@ -525,6 +529,10 @@ describe("official listing source authority", () => {
       expect(row).toBeDefined();
       expect(row?.slug).toBe(slug);
       expect(row?.source).toEqual({ git, path });
+      expect("ref" in (row?.source ?? {})).toBe(false);
+      expect("releaseTag" in (row?.source ?? {})).toBe(false);
+      expect("ref" in (row ?? {})).toBe(false);
+      expect("releaseTag" in (row ?? {})).toBe(false);
       expect(row?.provider).toBe(provider);
       expect(row?.category).toBe(category);
       expect(row?.tags[0]).toBe(category);
@@ -629,5 +637,31 @@ describe("official listing source authority", () => {
       surface: "service",
       provider: "cloudflare",
     });
+  });
+
+  test("pins every official source to an immutable 40-char commit SHA without leaking ref onto TCS wire payloads", () => {
+    expect(OFFICIAL_SOURCES).toHaveLength(46);
+    for (const source of OFFICIAL_SOURCES) {
+      expect(source.ref).toMatch(/^[0-9a-f]{40}$/u);
+      expect(isImmutableGitRef(source.ref)).toBe(true);
+      expect(source.releaseTag).toMatch(
+        /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u,
+      );
+      expect(isImmutableGitRef(source.releaseTag)).toBe(true);
+      const url = rawGithubUrl(source, ".well-known/tcs.json");
+      expect(url).toContain(`/${source.ref}/.well-known/tcs.json`);
+      expect(url).not.toContain("/HEAD/");
+    }
+    const sample = OFFICIAL_SOURCES[0]!;
+    for (const badRef of ["HEAD", "main", "refs/heads/main", ""]) {
+      expect(() =>
+        rawGithubUrl({ ...sample, ref: badRef }, ".well-known/tcs.json"),
+      ).toThrow(/immutable git ref/u);
+    }
+    const computer = OFFICIAL_SOURCES.find(
+      (item) => item.slug === "takos-computer",
+    )!;
+    expect(computer.availability).toBe("in_development");
+    expect(computer.display.description.en).toContain("Container/2.0.0");
   });
 });
