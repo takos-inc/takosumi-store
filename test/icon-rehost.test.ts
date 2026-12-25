@@ -100,6 +100,46 @@ describe("listing icon re-hosting", () => {
     });
   });
 
+  test("uses a pinned 40-char source.ref directly without querying mutable /commits/HEAD", async () => {
+    const { bucket, puts } = recordingBucket();
+    const calls: string[] = [];
+    const url = await rehostListingIcon({
+      bucket,
+      origin: "https://store.example.test",
+      source: { git: "https://github.com/acme/widget.git", ref: commit },
+      discoverWhenMissing: true,
+      fetcher: async (requestUrl) => {
+        calls.push(requestUrl);
+        if (requestUrl.endsWith(`/${commit}/.well-known/tcs.json`)) {
+          return result(
+            200,
+            "application/json",
+            JSON.stringify({
+              schemaVersion: "tcs.repo/v1",
+              iconUrl: "assets/icon.png",
+            }),
+          );
+        }
+        if (requestUrl.endsWith(`/${commit}/assets/icon.png`)) {
+          return result(200, "image/png", png);
+        }
+        throw new Error(`unexpected request ${requestUrl}`);
+      },
+    });
+    expect(calls).toEqual([
+      `https://raw.githubusercontent.com/acme/widget/${commit}/.well-known/tcs.json`,
+      `https://raw.githubusercontent.com/acme/widget/${commit}/assets/icon.png`,
+    ]);
+    expect(url).toMatch(
+      /^https:\/\/store\.example\.test\/icons\/[a-f0-9]{64}$/u,
+    );
+    expect(puts).toHaveLength(1);
+    expect(puts[0]!.options.customMetadata).toEqual({
+      sha256: puts[0]!.key.slice("icons/".length),
+      sourceCommit: commit,
+    });
+  });
+
   test("re-hosts an explicit absolute URL without resolving a repository", async () => {
     const { bucket, puts } = recordingBucket();
     const calls: string[] = [];

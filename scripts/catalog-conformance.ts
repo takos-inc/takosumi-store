@@ -323,6 +323,7 @@ export interface ConformanceDependencies {
   readonly checkWorkerAssetsGuard?: boolean;
   readonly checkStaticHtmlRoutes?: boolean;
   readonly includeInDevelopment?: boolean;
+  readonly requireImmutableRef?: boolean;
 }
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -502,6 +503,24 @@ export function validateGitRef(ref: string): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Returns true only for immutable Git coordinates accepted for official catalog
+ * pinning: an exact 40-char lowercase commit SHA or a canonical SemVer tag
+ * (`vX.Y.Z[-prerelease]` or `refs/tags/vX.Y.Z[-prerelease]`). Mutable refs
+ * such as `HEAD`, branch names, and `refs/heads/*` are always rejected.
+ */
+export function isImmutableGitRef(ref: string | null | undefined): boolean {
+  if (typeof ref !== "string") return false;
+  const trimmed = ref.trim();
+  if (!trimmed || trimmed !== ref) return false;
+  if (validateGitRef(trimmed) !== null) return false;
+  if (COMMIT_HEX_PATTERN.test(trimmed)) return true;
+  const tagName = trimmed.startsWith("refs/tags/")
+    ? trimmed.slice("refs/tags/".length)
+    : trimmed;
+  return SEMVER_TAG_PATTERN.test(tagName);
 }
 
 export function parseSafeModulePath(rawPath: string):
@@ -839,8 +858,6 @@ export async function defaultResolveGitRefs(
     [
       ...HARDENED_GIT_FLAGS,
       "ls-remote",
-      "--heads",
-      "--tags",
       "--",
       gitUrl,
       "HEAD",
@@ -4306,6 +4323,15 @@ export async function checkListingConformance(
     const refError = validateGitRef(target.ref.trim());
     if (refError) {
       violations.push({ code: "invalid_git_ref", message: refError });
+    }
+  }
+  if (deps.requireImmutableRef) {
+    const trimmedRef = target.ref?.trim() ?? "";
+    if (!trimmedRef || !isImmutableGitRef(trimmedRef)) {
+      violations.push({
+        code: "mutable_or_missing_git_ref",
+        message: `official listing "${target.id}" must pin an immutable 40-char commit SHA or SemVer tag (got ${trimmedRef ? JSON.stringify(trimmedRef) : "none"})`,
+      });
     }
   }
   if (!parsedPath.ok) {

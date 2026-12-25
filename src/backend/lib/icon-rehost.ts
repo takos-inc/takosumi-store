@@ -16,6 +16,8 @@ type GuardedFetcher = (
 
 export interface ListingIconSource {
   readonly git: string;
+  /** Optional internal 40-char commit SHA pin (never part of the TCS wire shape). */
+  readonly ref?: string;
 }
 
 export interface RehostListingIconInput {
@@ -115,11 +117,18 @@ function githubRepository(git: string): { owner: string; repo: string } | null {
 async function pinnedRepositoryContext(
   git: string,
   fetcher: GuardedFetcher,
+  pinnedRef?: string,
 ): Promise<PinnedRepositoryContext | null> {
   const repo = githubRepository(git);
   if (!repo) return null;
   const owner = encodeURIComponent(repo.owner);
   const name = encodeURIComponent(repo.repo);
+  if (pinnedRef && COMMIT_SHA.test(pinnedRef)) {
+    return {
+      commit: pinnedRef,
+      rawRootUrl: `https://raw.githubusercontent.com/${owner}/${name}/${pinnedRef}/`,
+    };
+  }
   const result = await fetcher(
     `https://api.github.com/repos/${owner}/${name}/commits/HEAD`,
     {
@@ -285,7 +294,11 @@ export async function rehostListingIcon(
       : undefined;
     let context: PinnedRepositoryContext | null = null;
     if (!reference && input.discoverWhenMissing) {
-      context = await pinnedRepositoryContext(input.source.git, fetcher);
+      context = await pinnedRepositoryContext(
+        input.source.git,
+        fetcher,
+        input.source.ref,
+      );
       if (!context) return undefined;
       reference = await discoverIconReference(context, fetcher);
     }
@@ -293,7 +306,11 @@ export async function rehostListingIcon(
 
     let fetchUrl = credentialFreeHttpsUrl(reference);
     if (!fetchUrl) {
-      context ??= await pinnedRepositoryContext(input.source.git, fetcher);
+      context ??= await pinnedRepositoryContext(
+        input.source.git,
+        fetcher,
+        input.source.ref,
+      );
       if (!context) return undefined;
       fetchUrl = rawFileUrl(context, reference);
     }

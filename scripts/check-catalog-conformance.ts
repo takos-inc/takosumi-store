@@ -30,6 +30,7 @@ export interface CheckCatalogCliOptions {
   readonly listingFilter: string | null;
   readonly json: boolean;
   readonly includeInDevelopment: boolean;
+  readonly requireImmutableRef: boolean;
   readonly concurrency: number;
   readonly edgeVersion: string;
 }
@@ -39,6 +40,7 @@ export function parseArgs(argv: readonly string[]): CheckCatalogCliOptions {
   let listingFilter: string | null = null;
   let json = false;
   let includeInDevelopment = false;
+  let requireImmutableRef = false;
   let concurrency = DEFAULT_LISTING_CONCURRENCY;
   let edgeVersion = DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION;
 
@@ -110,6 +112,8 @@ export function parseArgs(argv: readonly string[]): CheckCatalogCliOptions {
       json = true;
     } else if (arg === "--include-in-development") {
       includeInDevelopment = true;
+    } else if (arg === "--require-immutable-ref") {
+      requireImmutableRef = true;
     } else if (arg === "--store-url") {
       storeUrl = parseStoreUrl(argv[++i]);
     } else if (arg.startsWith("--store-url=")) {
@@ -135,6 +139,7 @@ export function parseArgs(argv: readonly string[]): CheckCatalogCliOptions {
     listingFilter,
     json,
     includeInDevelopment,
+    requireImmutableRef,
     concurrency,
     edgeVersion,
   };
@@ -146,6 +151,7 @@ if (import.meta.main) {
     listingFilter,
     json,
     includeInDevelopment,
+    requireImmutableRef,
     concurrency,
     edgeVersion,
   } = parseArgs(process.argv.slice(2));
@@ -155,6 +161,7 @@ if (import.meta.main) {
         id: `${source.scope}/${source.slug}`,
         git: source.git,
         path: source.path,
+        ref: source.ref,
         availability: source.availability,
       }));
 
@@ -184,6 +191,7 @@ if (import.meta.main) {
     checkWorkerAssetsGuard: true,
     checkStaticHtmlRoutes: true,
     includeInDevelopment,
+    requireImmutableRef: storeUrl ? requireImmutableRef : true,
   });
   if (json) {
     process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
