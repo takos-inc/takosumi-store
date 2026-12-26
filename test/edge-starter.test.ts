@@ -8,6 +8,7 @@ import {
 } from "../scripts/catalog-conformance.ts";
 import {
   EDGE_STARTER_DEFAULT_BASE_URL,
+  EDGE_STARTER_MANIFEST_SOURCE_COMMIT,
   EDGE_STARTER_DEFAULT_WORKER_BASE_URL,
   EDGE_STARTER_FORM_URL,
   syncEdgeStarterArtifacts,
@@ -78,6 +79,10 @@ describe("Edge 2.0.0 Starter App", () => {
     expect(built.manifestUrl).toBe(
       `${EDGE_STARTER_DEFAULT_BASE_URL}worker-manifest.json`,
     );
+    expect(built.manifestUrl).toContain(
+      `/${EDGE_STARTER_MANIFEST_SOURCE_COMMIT}/`,
+    );
+    expect(built.manifestUrl).not.toContain("/main/");
     expect(built.workerUrl).toBe(
       `${EDGE_STARTER_DEFAULT_WORKER_BASE_URL}index.mjs`,
     );

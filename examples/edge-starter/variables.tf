@@ -25,7 +25,7 @@ variable "greeting" {
 variable "worker_manifest_url" {
   description = "Public HTTPS URL of the immutable Worker/2.0.0 code JSON manifest (direct HTTP 200, zero redirects, identity encoding)."
   type        = string
-  default     = "https://raw.githubusercontent.com/takos-inc/takosumi-store/main/web/public/artifacts/edge-starter/v2.0.0/worker-manifest.json"
+  default     = "https://raw.githubusercontent.com/takos-inc/takosumi-store/837207928f1f4a4cc359a0edb65bdd6c417b43b6/web/public/artifacts/edge-starter/v2.0.0/worker-manifest.json"
   nullable    = false
 
   validation {

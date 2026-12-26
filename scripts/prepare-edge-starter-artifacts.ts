@@ -12,6 +12,8 @@ export const EDGE_STARTER_ENTRYPOINT = "index.mjs";
 export const EDGE_STARTER_VERSION = "v2.0.0";
 export const EDGE_STARTER_WORKER_SOURCE_COMMIT =
   "fbebb8b5a90cd90777612785e93b0f46210ede3d";
+export const EDGE_STARTER_MANIFEST_SOURCE_COMMIT =
+  "837207928f1f4a4cc359a0edb65bdd6c417b43b6";
 export const EDGE_STARTER_SOURCE_PATH = join(
   repoRoot,
   "examples",
@@ -27,7 +29,7 @@ export const EDGE_STARTER_PUBLIC_DIR = join(
   "edge-starter",
   EDGE_STARTER_VERSION,
 );
-export const EDGE_STARTER_DEFAULT_BASE_URL = `https://raw.githubusercontent.com/takos-inc/takosumi-store/main/web/public/artifacts/edge-starter/${EDGE_STARTER_VERSION}/`;
+export const EDGE_STARTER_DEFAULT_BASE_URL = `https://raw.githubusercontent.com/takos-inc/takosumi-store/${EDGE_STARTER_MANIFEST_SOURCE_COMMIT}/web/public/artifacts/edge-starter/${EDGE_STARTER_VERSION}/`;
 export const EDGE_STARTER_DEFAULT_WORKER_BASE_URL = `https://raw.githubusercontent.com/takos-inc/takosumi-store/${EDGE_STARTER_WORKER_SOURCE_COMMIT}/web/public/artifacts/edge-starter/${EDGE_STARTER_VERSION}/`;
 export const EDGE_STARTER_FORM_URL =
   "https://edge.forms.takoform.com/forms/Worker/2.0.0/";
