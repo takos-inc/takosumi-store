@@ -46,7 +46,7 @@ import {
   MAX_REPORT_REASON_CHARS,
   submitListingReport,
 } from "../web/src/lib/moderation-client.ts";
-import { SITE_FOOTER_LINKS } from "../web/src/components/SiteFooter.tsx";
+import { SITE_FOOTER_LINKS } from "../web/src/lib/footer-links.ts";
 import { t, type StringKey } from "../web/src/lib/i18n.ts";
 
 const repoRoot = resolve(import.meta.dir, "..");

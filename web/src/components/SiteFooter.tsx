@@ -1,12 +1,7 @@
 import type { Component } from "solid-js";
 import { locale } from "../appstate.ts";
 import { t } from "../lib/i18n.ts";
-
-export const SITE_FOOTER_LINKS = [
-  { key: "footerTerms", href: "https://takosumi.com/terms" },
-  { key: "footerPrivacy", href: "https://takosumi.com/privacy" },
-  { key: "footerSupport", href: "https://support.takosumi.com/" },
-] as const;
+import { SITE_FOOTER_LINKS } from "../lib/footer-links.ts";
 
 export const SiteFooter: Component = () => (
   <footer class="site-footer">

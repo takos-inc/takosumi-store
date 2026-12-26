@@ -168,18 +168,31 @@ describe("staging official listing path upgrade", () => {
     const forwardSql = buildStagingPathCasSql(changes, "forward");
     const rollbackSql = buildStagingPathCasSql(changes, "rollback");
     expect(forwardSql.match(/\bUPDATE listings\b/gu)).toHaveLength(1);
-    expect(forwardSql).toContain("SET path = CASE id");
-    expect(forwardSql).toContain("git_identity IS ");
-    expect(forwardSql).toContain("publisher_id IS 'publisher_tako'");
-    expect(forwardSql).toContain("publisher_handle IS 'tako'");
-    expect(forwardSql).toContain("status IS 'visible'");
+    expect(forwardSql).toContain("SET path = (SELECT new_path FROM eligible");
+    expect(forwardSql).not.toContain(" OR ");
+    for (const field of [
+      "scope",
+      "slug",
+      "git",
+      "git_identity",
+      "publisher_id",
+      "publisher_handle",
+      "status",
+    ]) {
+      expect(forwardSql).toContain(`l.${field} IS r.${field}`);
+    }
+    expect(forwardSql).toContain("l.path IS r.old_path");
     expect(forwardSql).toContain("= 44;");
     expect(forwardSql).not.toContain("updated_at");
     expect(forwardSql).not.toContain("name_en");
     expect(forwardSql).not.toContain(`${STAGING_EDGE_STARTER_ID}'`);
     expect(forwardSql).not.toContain(`${STAGING_IN_DEVELOPMENT_ID}'`);
-    expect(rollbackSql).toContain("path IS 'deploy/takoform-edge-v2'");
-    expect(rollbackSql).toContain("THEN 'deploy/takoform-edge-v1'");
+    expect(rollbackSql).toContain(
+      "'deploy/takoform-edge-v2', 'deploy/takoform-edge-v1'",
+    );
+    expect(() =>
+      buildStagingPathCasSql([...changes.slice(1), changes[1]!], "forward"),
+    ).toThrow(/distinct/u);
 
     const db = seedListings(fixture.rows);
     try {
@@ -199,6 +212,7 @@ describe("staging official listing path upgrade", () => {
         changes[0]!.id,
       );
       expect(db.query(forwardSql).run().changes).toBe(44);
+      expect(db.query(forwardSql).run().changes).toBe(0);
       expect(db.query(rollbackSql).run().changes).toBe(44);
       expect(
         (

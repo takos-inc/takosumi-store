@@ -265,28 +265,43 @@ export function buildStagingPathCasSql(
   }
   const from = direction === "forward" ? "fromPath" : "toPath";
   const to = direction === "forward" ? "toPath" : "fromPath";
-  const conditions = changes.map((change) =>
-    [
-      `id IS ${sqlText(change.id)}`,
-      `scope IS ${sqlText(change.scope)}`,
-      `slug IS ${sqlText(change.slug)}`,
-      `git IS ${sqlText(change.git)}`,
-      `git_identity IS ${sqlText(change.gitIdentity)}`,
-      `publisher_id IS ${change.publisherId === null ? "NULL" : sqlText(change.publisherId)}`,
-      `publisher_handle IS ${sqlText(change.publisherHandle)}`,
-      `status IS ${sqlText(change.status)}`,
-      `path IS ${sqlText(change[from])}`,
-    ].join(" AND "),
+  // Keep expression depth independent of the catalog size. D1 rejected
+  // the expanded disjunction of all row predicates at its depth limit.
+  const rows = changes.map(
+    (change) =>
+      "(" +
+      [
+        change.id,
+        change.scope,
+        change.slug,
+        change.git,
+        change.gitIdentity,
+        change.publisherId,
+        change.publisherHandle,
+        change.status,
+        change[from],
+        change[to],
+      ]
+        .map((v) => (v === null ? "NULL" : sqlText(v)))
+        .join(", ") +
+      ")",
   );
-  const guard = conditions.map((condition) => `(${condition})`).join(" OR ");
-  const cases = changes
-    .map((change) => `WHEN ${sqlText(change.id)} THEN ${sqlText(change[to])}`)
-    .join("\n    ");
+  if (new Set(changes.map((item) => item.id)).size !== changes.length) {
+    throw new Error("staging CAS requires distinct reviewed listing IDs");
+  }
   return [
+    "WITH reviewed(id, scope, slug, git, git_identity, publisher_id, publisher_handle, status, old_path, new_path) AS (VALUES",
+    rows.join(",\n"),
+    "), eligible AS MATERIALIZED (",
+    "  SELECT r.id, r.new_path FROM reviewed r JOIN listings l ON l.id = r.id",
+    "  WHERE l.scope IS r.scope AND l.slug IS r.slug AND l.git IS r.git",
+    "    AND l.git_identity IS r.git_identity AND l.publisher_id IS r.publisher_id",
+    "    AND l.publisher_handle IS r.publisher_handle AND l.status IS r.status AND l.path IS r.old_path",
+    ")",
     "UPDATE listings",
-    `SET path = CASE id\n    ${cases}\n    ELSE path\n  END`,
-    `WHERE (${guard})`,
-    `  AND (SELECT COUNT(*) FROM listings WHERE (${guard})) = ${changes.length};`,
+    "SET path = (SELECT new_path FROM eligible WHERE eligible.id = listings.id)",
+    "WHERE id IN (SELECT id FROM eligible)",
+    `  AND (SELECT COUNT(*) FROM eligible) = ${changes.length};`,
   ].join("\n");
 }
 
