@@ -1,4 +1,12 @@
-import { guardedFetchText } from "./fetch-guard.ts";
+import { guardedFetch } from "./fetch-guard.ts";
+import {
+  isImmutableRepositoryCommit,
+  parsePublicGitRepository,
+  publicRepositoryFileUrl,
+  resolvePublicRepositoryCommit,
+  type PublicRepositoryFetcher,
+} from "./public-repository.ts";
+import { canonicalTcsModulePath } from "../../../spec/listing-source.ts";
 import type { ListingSource } from "../../../spec/listing.ts";
 import type { ListingSourceV2 } from "../../../spec/v2/listing-source.ts";
 
@@ -10,43 +18,6 @@ import type { ListingSourceV2 } from "../../../spec/v2/listing-source.ts";
  * SSRF-guarded fetcher. Returns null on any miss so the UI simply hides it.
  */
 
-interface RepoRef {
-  readonly host: string;
-  readonly owner: string;
-  readonly repo: string;
-}
-
-function parseRepo(git: string): RepoRef | null {
-  try {
-    const u = new URL(git);
-    const parts = u.pathname
-      .replace(/\.git$/i, "")
-      .replace(/^\/+|\/+$/g, "")
-      .split("/");
-    if (parts.length < 2 || !parts[0] || !parts[1]) return null;
-    return { host: u.host.toLowerCase(), owner: parts[0], repo: parts[1] };
-  } catch {
-    return null;
-  }
-}
-
-/** Raw-content base URL for a supported forge, or null when unsupported. */
-function rawBase(repo: RepoRef, ref: string): string | null {
-  const r = encodeURIComponent(ref);
-  const owner = encodeURIComponent(repo.owner);
-  const name = encodeURIComponent(repo.repo);
-  if (repo.host === "github.com") {
-    return `https://raw.githubusercontent.com/${owner}/${name}/${r}`;
-  }
-  if (repo.host === "gitlab.com") {
-    return `https://gitlab.com/${owner}/${name}/-/raw/${r}`;
-  }
-  if (repo.host === "codeberg.org") {
-    return `https://codeberg.org/${owner}/${name}/raw/commit/${r}`;
-  }
-  return null;
-}
-
 const README_NAMES = ["README.md", "readme.md", "Readme.md", "README"] as const;
 
 export interface ListingReadme {
@@ -56,31 +27,47 @@ export interface ListingReadme {
 
 export async function fetchListingReadme(
   source: ListingSource,
+  options: {
+    readonly verifiedRef?: string;
+    readonly fetcher?: PublicRepositoryFetcher;
+  } = {},
 ): Promise<ListingReadme | null> {
-  const repo = parseRepo(source.git);
-  if (!repo) return null;
-  const base = rawBase(repo, "HEAD");
-  if (!base) return null;
+  const repository = parsePublicGitRepository(source.git);
+  const modulePath = canonicalTcsModulePath(source.path);
+  if (!repository || !modulePath) return null;
+  if (
+    options.verifiedRef !== undefined &&
+    !isImmutableRepositoryCommit(options.verifiedRef)
+  ) {
+    return null;
+  }
+  const fetcher = options.fetcher ?? guardedFetch;
+  const commit =
+    options.verifiedRef ??
+    (await resolvePublicRepositoryCommit(repository, fetcher));
+  if (!commit) return null;
 
   // Prefer the module subdirectory's README, then the repo root.
-  const modPath = (source.path ?? "")
-    .replace(/^\.?\/+/, "")
-    .replace(/\/+$/, "");
-  const dirs = modPath && modPath !== "." ? [modPath, ""] : [""];
+  const moduleSegments = modulePath === "." ? [] : modulePath.split("/");
+  const dirs = moduleSegments.length > 0 ? [moduleSegments, []] : [[]];
 
   for (const dir of dirs) {
     for (const filename of README_NAMES) {
-      const rel = dir
-        ? `${dir.split("/").map(encodeURIComponent).join("/")}/${filename}`
-        : filename;
-      const url = `${base}/${rel}`;
+      const url = publicRepositoryFileUrl(repository, commit, [
+        ...dir,
+        filename,
+      ]);
+      if (!url) return null;
       try {
-        const { status, text } = await guardedFetchText(url, {
+        const result = await fetcher(url, {
           timeoutMs: 8_000,
           maxBytes: 256 * 1024,
           headers: { accept: "text/plain, text/markdown, */*" },
         });
-        if (status === 200 && text.trim()) {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(
+          result.bytes,
+        );
+        if (result.status === 200 && text.trim()) {
           return { markdown: text.slice(0, 256 * 1024), sourceUrl: url };
         }
       } catch {
@@ -94,6 +81,13 @@ export async function fetchListingReadme(
 /** v2 README lookup prefers the reviewed module's README, then the repo root. */
 export function fetchListingReadmeV2(
   source: ListingSourceV2,
+  options: {
+    readonly verifiedRef?: string;
+    readonly fetcher?: PublicRepositoryFetcher;
+  } = {},
 ): Promise<ListingReadme | null> {
-  return fetchListingReadme({ git: source.git, path: source.path ?? "." });
+  return fetchListingReadme(
+    { git: source.git, path: source.path ?? "." },
+    options,
+  );
 }

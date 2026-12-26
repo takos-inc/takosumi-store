@@ -1,18 +1,20 @@
 import type { R2Bucket } from "@cloudflare/workers-types";
-import { guardedFetch, type GuardedResult } from "./fetch-guard.ts";
+import { guardedFetch } from "./fetch-guard.ts";
+import {
+  isImmutableRepositoryCommit,
+  parsePublicGitRepository,
+  publicRepositoryFileUrl,
+  resolvePublicRepositoryCommit,
+  type PublicGitRepository,
+  type PublicRepositoryFetcher,
+} from "./public-repository.ts";
 import { isSafeRemoteUrl } from "./ssrf.ts";
 
 export const MAX_LISTING_ICON_BYTES = 512 * 1024;
 const MAX_METADATA_BYTES = 64 * 1024;
 const SHA256 = /^[a-f0-9]{64}$/u;
-const COMMIT_SHA = /^[a-f0-9]{40}$/u;
 const SENSITIVE_QUERY_KEY =
   /(?:^|[_-])(auth|authorization|credential|key|password|secret|signature|token)(?:$|[_-])/iu;
-
-type GuardedFetcher = (
-  url: string,
-  options?: Parameters<typeof guardedFetch>[1],
-) => Promise<GuardedResult>;
 
 export interface ListingIconSource {
   readonly git: string;
@@ -27,12 +29,12 @@ export interface RehostListingIconInput {
   /** Explicit listing value. Omit to discover it from `.well-known/tcs.json`. */
   readonly reference?: string;
   readonly discoverWhenMissing?: boolean;
-  readonly fetcher?: GuardedFetcher;
+  readonly fetcher?: PublicRepositoryFetcher;
 }
 
 interface PinnedRepositoryContext {
   readonly commit: string;
-  readonly rawRootUrl: string;
+  readonly repository: PublicGitRepository;
 }
 
 function credentialFreeHttpsUrl(raw: string): string | undefined {
@@ -93,67 +95,19 @@ export function safeListingIconReference(raw: string): string | undefined {
   }
 }
 
-function githubRepository(git: string): { owner: string; repo: string } | null {
-  try {
-    const url = new URL(git);
-    const parts = url.pathname
-      .replace(/\/+$/u, "")
-      .replace(/\.git$/iu, "")
-      .split("/")
-      .filter(Boolean);
-    if (
-      url.protocol !== "https:" ||
-      url.hostname !== "github.com" ||
-      parts.length !== 2
-    ) {
-      return null;
-    }
-    return { owner: parts[0]!, repo: parts[1]! };
-  } catch {
-    return null;
-  }
-}
-
 async function pinnedRepositoryContext(
   git: string,
-  fetcher: GuardedFetcher,
+  fetcher: PublicRepositoryFetcher,
   pinnedRef?: string,
 ): Promise<PinnedRepositoryContext | null> {
-  const repo = githubRepository(git);
-  if (!repo) return null;
-  const owner = encodeURIComponent(repo.owner);
-  const name = encodeURIComponent(repo.repo);
-  if (pinnedRef && COMMIT_SHA.test(pinnedRef)) {
-    return {
-      commit: pinnedRef,
-      rawRootUrl: `https://raw.githubusercontent.com/${owner}/${name}/${pinnedRef}/`,
-    };
-  }
-  const result = await fetcher(
-    `https://api.github.com/repos/${owner}/${name}/commits/HEAD`,
-    {
-      timeoutMs: 5_000,
-      maxBytes: MAX_METADATA_BYTES,
-      headers: {
-        accept: "application/vnd.github+json",
-        "user-agent": "takosumi-store-icon-indexer",
-      },
-    },
-  );
-  if (result.status !== 200) return null;
-  let commit: unknown;
-  try {
-    commit = (
-      JSON.parse(new TextDecoder().decode(result.bytes)) as { sha?: unknown }
-    ).sha;
-  } catch {
+  const repository = parsePublicGitRepository(git);
+  if (!repository) return null;
+  if (pinnedRef !== undefined && !isImmutableRepositoryCommit(pinnedRef)) {
     return null;
   }
-  if (typeof commit !== "string" || !COMMIT_SHA.test(commit)) return null;
-  return {
-    commit,
-    rawRootUrl: `https://raw.githubusercontent.com/${owner}/${name}/${commit}/`,
-  };
+  const commit =
+    pinnedRef ?? (await resolvePublicRepositoryCommit(repository, fetcher));
+  return commit ? { commit, repository } : null;
 }
 
 function rawFileUrl(
@@ -162,14 +116,23 @@ function rawFileUrl(
 ): string | undefined {
   const path = repositoryRelativeIconPath(relativePath);
   if (!path) return undefined;
-  const url = new URL(path, context.rawRootUrl);
-  if (!url.toString().startsWith(context.rawRootUrl)) return undefined;
-  return credentialFreeHttpsUrl(url.toString());
+  let segments: string[];
+  try {
+    segments = path.split("/").map((segment) => decodeURIComponent(segment));
+  } catch {
+    return undefined;
+  }
+  const url = publicRepositoryFileUrl(
+    context.repository,
+    context.commit,
+    segments,
+  );
+  return url ? credentialFreeHttpsUrl(url) : undefined;
 }
 
 async function discoverIconReference(
   context: PinnedRepositoryContext,
-  fetcher: GuardedFetcher,
+  fetcher: PublicRepositoryFetcher,
 ): Promise<string | undefined> {
   const metadataUrl = rawFileUrl(context, ".well-known/tcs.json");
   if (!metadataUrl) return undefined;

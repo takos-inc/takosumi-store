@@ -140,6 +140,109 @@ describe("listing icon re-hosting", () => {
     });
   });
 
+  test("resolves relative icons from a nested GitLab subgroup at the pinned commit", async () => {
+    const { bucket, puts } = recordingBucket();
+    const calls: string[] = [];
+    const url = await rehostListingIcon({
+      bucket,
+      origin: "https://store.example.test",
+      source: {
+        git: "https://gitlab.com/acme/team/widgets.git",
+        ref: commit,
+      },
+      discoverWhenMissing: true,
+      fetcher: async (requestUrl) => {
+        calls.push(requestUrl);
+        if (
+          requestUrl ===
+          `https://gitlab.com/acme/team/widgets/-/raw/${commit}/.well-known/tcs.json`
+        ) {
+          return result(
+            200,
+            "application/json",
+            JSON.stringify({
+              schemaVersion: "tcs.repo/v1",
+              iconUrl: "assets/icon.png",
+            }),
+          );
+        }
+        if (
+          requestUrl ===
+          `https://gitlab.com/acme/team/widgets/-/raw/${commit}/assets/icon.png`
+        ) {
+          return result(200, "image/png", png);
+        }
+        throw new Error(`unexpected request ${requestUrl}`);
+      },
+    });
+
+    expect(calls).toEqual([
+      `https://gitlab.com/acme/team/widgets/-/raw/${commit}/.well-known/tcs.json`,
+      `https://gitlab.com/acme/team/widgets/-/raw/${commit}/assets/icon.png`,
+    ]);
+    expect(url).toMatch(/^https:\/\/store\.example\.test\/icons\//u);
+    expect(puts).toHaveLength(1);
+    expect(puts[0]!.options.customMetadata).toEqual({
+      sha256: puts[0]!.key.slice("icons/".length),
+      sourceCommit: commit,
+    });
+  });
+
+  test("resolves relative Codeberg icons and rejects a non-commit source.ref without fallback", async () => {
+    const { bucket, puts } = recordingBucket();
+    const calls: string[] = [];
+    const url = await rehostListingIcon({
+      bucket,
+      origin: "https://store.example.test",
+      source: { git: "https://codeberg.org/acme/widget.git", ref: commit },
+      discoverWhenMissing: true,
+      fetcher: async (requestUrl) => {
+        calls.push(requestUrl);
+        if (
+          requestUrl ===
+          `https://codeberg.org/acme/widget/raw/commit/${commit}/.well-known/tcs.json`
+        ) {
+          return result(
+            200,
+            "application/json",
+            JSON.stringify({
+              schemaVersion: "tcs.repo/v1",
+              iconUrl: "assets/icon.png",
+            }),
+          );
+        }
+        if (
+          requestUrl ===
+          `https://codeberg.org/acme/widget/raw/commit/${commit}/assets/icon.png`
+        ) {
+          return result(200, "image/png", png);
+        }
+        throw new Error(`unexpected request ${requestUrl}`);
+      },
+    });
+    expect(url).toMatch(/^https:\/\/store\.example\.test\/icons\//u);
+    expect(calls).toEqual([
+      `https://codeberg.org/acme/widget/raw/commit/${commit}/.well-known/tcs.json`,
+      `https://codeberg.org/acme/widget/raw/commit/${commit}/assets/icon.png`,
+    ]);
+
+    calls.length = 0;
+    expect(
+      await rehostListingIcon({
+        bucket,
+        origin: "https://store.example.test",
+        source: { git: "https://github.com/acme/widget.git", ref: "main" },
+        discoverWhenMissing: true,
+        fetcher: async (requestUrl) => {
+          calls.push(requestUrl);
+          return result(200, "application/json", "{}");
+        },
+      }),
+    ).toBeUndefined();
+    expect(calls).toEqual([]);
+    expect(puts).toHaveLength(1);
+  });
+
   test("re-hosts an explicit absolute URL without resolving a repository", async () => {
     const { bucket, puts } = recordingBucket();
     const calls: string[] = [];

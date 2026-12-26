@@ -345,6 +345,12 @@ describe("TCS 2.0 read API", () => {
       globalThis.fetch = (async (input: RequestInfo | URL) => {
         const url = String(input);
         requestedUrls.push(url);
+        if (url.endsWith("/commits/HEAD")) {
+          return new Response(JSON.stringify({ sha: "a".repeat(40) }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
         if (url.endsWith("/deploy/takoform/README.md")) {
           return new Response("# Legacy Takoform README\n", { status: 200 });
         }
@@ -363,7 +369,7 @@ describe("TCS 2.0 read API", () => {
       );
       expect(first.status).toBe(200);
       expect((await first.json()).markdown).toBe("# Legacy Takoform README\n");
-      expect(requestedUrls).toHaveLength(1);
+      expect(requestedUrls).toHaveLength(2);
 
       // Second read for the same path hits KV without another upstream fetch.
       const cached = await app.fetch(
@@ -374,7 +380,7 @@ describe("TCS 2.0 read API", () => {
       );
       expect(cached.status).toBe(200);
       expect((await cached.json()).markdown).toBe("# Legacy Takoform README\n");
-      expect(requestedUrls).toHaveLength(1);
+      expect(requestedUrls).toHaveLength(2);
 
       // Switching source.path within the same repo must not serve the stale cached README.
       await db
@@ -390,7 +396,7 @@ describe("TCS 2.0 read API", () => {
       );
       expect(switched.status).toBe(200);
       expect((await switched.json()).markdown).toBe("# Edge v1 README\n");
-      expect(requestedUrls).toHaveLength(2);
+      expect(requestedUrls).toHaveLength(4);
       expect(
         kvStore.has(
           "readme:v2:https://github.com/takos-inc/yurucommu#deploy/takoform",

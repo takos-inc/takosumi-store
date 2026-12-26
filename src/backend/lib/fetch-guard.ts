@@ -75,6 +75,7 @@ export async function guardedFetch(
   try {
     const res = await (opts.fetchImpl ?? fetch)(url, {
       headers: opts.headers,
+      credentials: "omit",
       redirect: "manual",
       signal: ctrl.signal,
     });
