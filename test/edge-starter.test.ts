@@ -8,6 +8,7 @@ import {
 } from "../scripts/catalog-conformance.ts";
 import {
   EDGE_STARTER_DEFAULT_BASE_URL,
+  EDGE_STARTER_DEFAULT_WORKER_BASE_URL,
   EDGE_STARTER_FORM_URL,
   syncEdgeStarterArtifacts,
 } from "../scripts/prepare-edge-starter-artifacts.ts";
@@ -77,12 +78,22 @@ describe("Edge 2.0.0 Starter App", () => {
     expect(built.manifestUrl).toBe(
       `${EDGE_STARTER_DEFAULT_BASE_URL}worker-manifest.json`,
     );
+    expect(built.workerUrl).toBe(
+      `${EDGE_STARTER_DEFAULT_WORKER_BASE_URL}index.mjs`,
+    );
+    expect(built.workerUrl).not.toContain("/main/");
     const parsedManifest = JSON.parse(built.manifestJson) as {
       entrypoint: string;
-      files: Array<{ path: string; moduleType?: string; sha256: string }>;
+      files: Array<{
+        path: string;
+        url: string;
+        moduleType?: string;
+        sha256: string;
+      }>;
     };
     expect(parsedManifest.entrypoint).toBe("index.mjs");
     expect(parsedManifest.files[0]?.moduleType).toBe("esm");
+    expect(parsedManifest.files[0]?.url).toBe(built.workerUrl);
 
     const variablesTf = await readFile(
       resolve(root, "examples/edge-starter/variables.tf"),

@@ -10,6 +10,8 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 export const EDGE_STARTER_ENTRYPOINT = "index.mjs";
 export const EDGE_STARTER_VERSION = "v2.0.0";
+export const EDGE_STARTER_WORKER_SOURCE_COMMIT =
+  "fbebb8b5a90cd90777612785e93b0f46210ede3d";
 export const EDGE_STARTER_SOURCE_PATH = join(
   repoRoot,
   "examples",
@@ -26,6 +28,7 @@ export const EDGE_STARTER_PUBLIC_DIR = join(
   EDGE_STARTER_VERSION,
 );
 export const EDGE_STARTER_DEFAULT_BASE_URL = `https://raw.githubusercontent.com/takos-inc/takosumi-store/main/web/public/artifacts/edge-starter/${EDGE_STARTER_VERSION}/`;
+export const EDGE_STARTER_DEFAULT_WORKER_BASE_URL = `https://raw.githubusercontent.com/takos-inc/takosumi-store/${EDGE_STARTER_WORKER_SOURCE_COMMIT}/web/public/artifacts/edge-starter/${EDGE_STARTER_VERSION}/`;
 export const EDGE_STARTER_FORM_URL =
   "https://edge.forms.takoform.com/forms/Worker/2.0.0/";
 
@@ -86,9 +89,13 @@ function assertPublicHttpsUrl(value: string): URL {
 export async function buildEdgeStarterManifest(
   baseUrl = EDGE_STARTER_DEFAULT_BASE_URL,
   sourcePath = EDGE_STARTER_SOURCE_PATH,
+  workerBaseUrl = EDGE_STARTER_DEFAULT_WORKER_BASE_URL,
 ) {
   const root = assertPublicHttpsUrl(
     baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`,
+  );
+  const workerRoot = assertPublicHttpsUrl(
+    workerBaseUrl.endsWith("/") ? workerBaseUrl : `${workerBaseUrl}/`,
   );
   const workerBytes = await readFile(sourcePath);
   if (workerBytes.byteLength === 0 || workerBytes.byteLength > MAX_FILE_BYTES) {
@@ -113,7 +120,7 @@ export async function buildEdgeStarterManifest(
     );
   }
 
-  const workerUrl = new URL(EDGE_STARTER_ENTRYPOINT, root).href;
+  const workerUrl = new URL(EDGE_STARTER_ENTRYPOINT, workerRoot).href;
   assertPublicHttpsUrl(workerUrl);
   const workerSha256 = sha256(workerBytes);
 
@@ -149,9 +156,17 @@ export async function buildEdgeStarterManifest(
 }
 
 export async function syncEdgeStarterArtifacts(
-  options: { readonly check?: boolean; readonly baseUrl?: string } = {},
+  options: {
+    readonly check?: boolean;
+    readonly baseUrl?: string;
+    readonly workerBaseUrl?: string;
+  } = {},
 ) {
-  const built = await buildEdgeStarterManifest(options.baseUrl);
+  const built = await buildEdgeStarterManifest(
+    options.baseUrl,
+    undefined,
+    options.workerBaseUrl,
+  );
   const outWorker = join(EDGE_STARTER_PUBLIC_DIR, EDGE_STARTER_ENTRYPOINT);
   const outManifest = join(EDGE_STARTER_PUBLIC_DIR, "worker-manifest.json");
   if (options.check) {
