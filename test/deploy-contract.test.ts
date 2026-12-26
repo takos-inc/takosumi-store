@@ -30,7 +30,12 @@ describe("Store deploy entrypoint", () => {
       encoding: "utf8",
     });
     const contract = JSON.parse(raw.slice(raw.indexOf("{"))) as {
-      surfaces: { surface: string; triggers: string[] }[];
+      surfaces: {
+        surface: string;
+        target?: string;
+        triggers: string[];
+        requiresEnv?: string[];
+      }[];
     };
     const worker = contract.surfaces.find(
       (entry) => entry.surface === "takosumi-store-worker",
@@ -41,8 +46,18 @@ describe("Store deploy entrypoint", () => {
     const schema = contract.surfaces.find(
       (entry) => entry.surface === "takosumi-store-schema-current",
     );
+    const stagingPaths = contract.surfaces.find(
+      (entry) => entry.surface === "takosumi-store-staging-paths",
+    );
     expect(worker?.triggers).toEqual([]);
     expect(stagingCode?.triggers).toEqual([]);
+    expect(stagingPaths?.triggers).toEqual([]);
+    expect(stagingPaths?.target).toBe(
+      "cloudflare-d1:takosumi-store-staging-db:listing-paths",
+    );
+    expect(stagingPaths?.requiresEnv).toContain(
+      "TAKOSUMI_STORE_STAGING_PATHS_STATE_DIR",
+    );
     expect(schema?.triggers).toEqual(["irreversible", "authority"]);
   });
 
@@ -99,13 +114,34 @@ pattern = "staging-a.takosumi.example.net"
       "utf8",
     );
     const stagingDispatch = deployEntrypoint.indexOf(
-      "} else if (requested[0] === STAGING.surface)",
+      "} else if (requestedSurface === STAGING.surface)",
     );
     const nextDispatch = deployEntrypoint.indexOf("} else {", stagingDispatch);
     expect(stagingDispatch).toBeGreaterThan(-1);
     expect(nextDispatch).toBeGreaterThan(stagingDispatch);
     expect(deployEntrypoint.slice(stagingDispatch, nextDispatch)).not.toContain(
       "deploy-official-listings.ts",
+    );
+  });
+
+  test("dispatches staging path plan/apply/rollback to its isolated operator", () => {
+    const source = readFileSync(join(repo, "scripts/deploy.mjs"), "utf8");
+    expect(source).toContain(
+      'const STAGING_PATHS = { surface: "takosumi-store-staging-paths" };',
+    );
+    expect(source).toContain(
+      '"scripts/deploy-staging-paths.ts", ...rawArguments.slice(1)',
+    );
+    const stagingPathDispatch = source.slice(
+      source.indexOf("if (requestedSurface === STAGING_PATHS.surface)"),
+      source.indexOf(
+        "} else if (requestedSurface === L.surface)",
+        source.indexOf("if (requestedSurface === STAGING_PATHS.surface)"),
+      ),
+    );
+    expect(stagingPathDispatch).toContain("scripts/deploy-staging-paths.ts");
+    expect(stagingPathDispatch).not.toContain(
+      "scripts/deploy-official-listings.ts",
     );
   });
 

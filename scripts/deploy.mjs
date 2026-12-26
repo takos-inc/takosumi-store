@@ -43,6 +43,7 @@ const WRANGLER = resolve(repo, "node_modules/.bin/wrangler");
 
 const W = { surface: "takosumi-store-worker" };
 const STAGING = { surface: "takosumi-store-staging-code" };
+const STAGING_PATHS = { surface: "takosumi-store-staging-paths" };
 const L = { surface: "takosumi-store-official-listings" };
 const S = { surface: "takosumi-store-schema-current" };
 
@@ -104,6 +105,30 @@ const CONTRACT = {
           "reads the active staging Worker Version through the same realized Wrangler config before upload and records the exact wrangler versions deploy rollback command",
         "failure-handling":
           "refuses production targets or missing runtime tables before mutation; distinguishes pre-publication from post-publication failure and prints the recorded previous version without blind retry",
+      },
+    },
+    {
+      surface: STAGING_PATHS.surface,
+      target: "cloudflare-d1:takosumi-store-staging-db:listing-paths",
+      lineage: "integration",
+      covers: ["45 visible official listing paths"],
+      requiresScripts: ["check"],
+      requiresTools: ["git", "bun", "wrangler"],
+      requiresEnv: [
+        CONFIG_ENV,
+        "TAKOSUMI_STORE_PUBLIC_ORIGIN",
+        "TAKOSUMI_STORE_STAGING_PATHS_STATE_DIR",
+      ],
+      triggers: [],
+      obligations: {
+        provenance:
+          "accepts only a read-only plan or explicit apply/rollback with the exact reviewed plan SHA-256; binds the operation to the clean source commit, current OFFICIAL_SOURCES digest, realized staging config and D1 identity, exact 46-row official namespace, and 45-row public v2 projection",
+        "post-conditions":
+          "changes only the 44 visible legacy deploy/takoform-edge-v1 paths to their pinned OFFICIAL_SOURCES deploy/takoform-edge-v2 paths; re-reads all 46 D1 rows and all 45 public v2 listings, preserving Edge Starter, the in-development row, and every other field",
+        reversal:
+          "writes a private mode-0600 pre-mutation snapshot and one-statement guarded rollback SQL outside every repository; rollback is an explicit reverse-CAS using the same reviewed plan digest",
+        "failure-handling":
+          "refuses identity, row, projection, count, source-manifest, or snapshot drift before mutation; never retries or automatically rolls back after a mutation attempt and reports private readback paths for reconciliation",
       },
     },
     {
@@ -181,15 +206,24 @@ if (process.argv.includes("--contract")) {
   process.exit(0);
 }
 
-const requested = process.argv
-  .slice(2)
-  .filter((argument) => !argument.startsWith("--"));
+const rawArguments = process.argv.slice(2);
+const requested = rawArguments.filter((argument) => !argument.startsWith("--"));
+const isStagingPathRequest = rawArguments[0] === STAGING_PATHS.surface;
+const requestedSurface = isStagingPathRequest
+  ? STAGING_PATHS.surface
+  : requested[0];
 if (
-  requested.length !== 1 ||
-  ![W.surface, STAGING.surface, L.surface, S.surface].includes(requested[0])
+  (!isStagingPathRequest && requested.length !== 1) ||
+  ![
+    W.surface,
+    STAGING.surface,
+    STAGING_PATHS.surface,
+    L.surface,
+    S.surface,
+  ].includes(requestedSurface)
 ) {
   process.stderr.write(
-    `usage: bun run deploy -- <${W.surface}|${STAGING.surface}|${L.surface}|${S.surface}>\n`,
+    `usage: bun run deploy -- <${W.surface}|${STAGING.surface}|${STAGING_PATHS.surface}|${L.surface}|${S.surface}>\n`,
   );
   process.exit(1);
 }
@@ -1141,14 +1175,20 @@ async function deployStagingCode() {
   );
 }
 
-if (requested[0] === L.surface) {
+if (requestedSurface === STAGING_PATHS.surface) {
+  execFileSync(
+    "bun",
+    ["scripts/deploy-staging-paths.ts", ...rawArguments.slice(1)],
+    { cwd: repo, stdio: "inherit" },
+  );
+} else if (requestedSurface === L.surface) {
   execFileSync("bun", ["scripts/deploy-official-listings.ts"], {
     cwd: repo,
     stdio: "inherit",
   });
-} else if (requested[0] === S.surface) {
+} else if (requestedSurface === S.surface) {
   await migrateSchema();
-} else if (requested[0] === STAGING.surface) {
+} else if (requestedSurface === STAGING.surface) {
   await deployStagingCode();
 } else {
   await deployWorker();

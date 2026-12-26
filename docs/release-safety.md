@@ -12,6 +12,35 @@ and verifies health, discovery and recommended listings. It refuses production.
 It does not migrate D1 or certify the migration history. Reconcile any ledger
 differences separately before a schema release.
 
+## Staging listing path upgrade
+
+The separate `takosumi-store-staging-paths` surface plans a staging-only path
+repair. It changes only the 44 visible official rows from
+`deploy/takoform-edge-v1` to the exact module paths in `OFFICIAL_SOURCES`.
+The Edge Starter row, the in-development row, and every other listing field
+remain unchanged.
+
+```bash
+export TAKOSUMI_STORE_WRANGLER_CONFIG=/private/operator/store-staging.toml
+export TAKOSUMI_STORE_PUBLIC_ORIGIN=https://store-staging.takosumi.com
+export TAKOSUMI_STORE_STAGING_PATHS_STATE_DIR=/private/operator/store-staging-paths
+
+bun run deploy -- takosumi-store-staging-paths --plan
+# Review the 44-row plan, then pass its exact digest:
+bun run deploy -- takosumi-store-staging-paths --apply --plan-sha256 <reviewed-plan-sha256>
+# If post-readback needs reversal, use the same plan digest:
+bun run deploy -- takosumi-store-staging-paths --rollback --plan-sha256 <reviewed-plan-sha256>
+```
+
+Planning reads the staging D1 snapshot and the public v2 listing projection.
+Apply requires the same clean source commit, source manifest, realized config,
+D1 rows, and public listing tuples. The update and optional rollback each use
+one path-only CAS statement. Before/after snapshots and rollback SQL are kept
+with mode 0600 in the private state directory outside every repository. A
+failed post-readback is indeterminate: inspect those files before any further
+action. This staging-only repair does not publish or change production paths,
+tags, or source pins.
+
 ## Worker Release (`takosumi-store-worker`)
 
 ```bash

@@ -42,6 +42,9 @@ and verifies health, discovery and recommended listings. It refuses production.
 It does not migrate D1 or certify the migration history. Reconcile any ledger
 differences separately before a schema release.
 
+For a reviewed staging-only upgrade of the 44 legacy official listing module
+paths, use [`takosumi-store-staging-paths`](./release-safety.md#staging-listing-path-upgrade).
+
 ## Official Operator Release
 
 Run official releases only from this owning repository:
