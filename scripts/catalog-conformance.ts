@@ -218,6 +218,8 @@ export interface CatalogListingTarget {
   readonly git: string;
   readonly path: string;
   readonly ref?: string;
+  /** Reviewed release tag whose remote commit must equal `ref` when supplied. */
+  readonly releaseTag?: string;
   readonly availability?: "visible" | "in_development" | "hidden";
 }
 
@@ -4348,6 +4350,41 @@ export async function checkListingConformance(
   let resolvedCommit: string | null = null;
   try {
     const refs = await resolveGitRefs(target.git);
+    if (target.releaseTag !== undefined) {
+      const releaseTagError = validateGitRef(target.releaseTag);
+      if (
+        releaseTagError ||
+        !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/u.test(
+          target.releaseTag,
+        )
+      ) {
+        violations.push({
+          code: "invalid_release_tag",
+          message: `official listing "${target.id}" has an invalid release tag ${JSON.stringify(target.releaseTag)}`,
+        });
+        return failEarly();
+      }
+      const tagCommit =
+        refs.find((entry) => entry.ref === `refs/tags/${target.releaseTag}^{}`)
+          ?.commit ??
+        refs.find((entry) => entry.ref === `refs/tags/${target.releaseTag}`)
+          ?.commit ??
+        null;
+      if (!tagCommit) {
+        violations.push({
+          code: "release_tag_unreachable",
+          message: `release tag "${target.releaseTag}" was not found on ${target.git}`,
+        });
+        return failEarly();
+      }
+      if (target.ref !== tagCommit) {
+        violations.push({
+          code: "release_tag_commit_mismatch",
+          message: `official listing "${target.id}" pins ${target.ref ?? "<missing>"}, but ${target.releaseTag} resolves to ${tagCommit}`,
+        });
+        return failEarly(target.releaseTag, tagCommit);
+      }
+    }
     const selected = selectTargetGitRef(refs, target.ref);
     if (!selected) {
       violations.push({

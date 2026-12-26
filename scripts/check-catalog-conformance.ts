@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Pre-publish conformance & reachability CLI gate for all visible
- * `takosumi-store` catalog listings (45 visible entries in OFFICIAL_SOURCES).
+ * `takosumi-store` catalog listings (45 visible and 1 in-development entry).
  *
  * Usage:
  *   bun run check:catalog-conformance
@@ -162,6 +162,7 @@ if (import.meta.main) {
         git: source.git,
         path: source.path,
         ref: source.ref,
+        releaseTag: source.releaseTag,
         availability: source.availability,
       }));
 

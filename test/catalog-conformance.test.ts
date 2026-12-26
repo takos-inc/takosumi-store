@@ -3221,6 +3221,47 @@ resource "edge_worker" "app" {
 });
 
 describe("catalog conformance — immutable Git ref enforcement", () => {
+  test("requires an official pinned SHA to match its reviewed release tag", async () => {
+    let checkoutCalled = false;
+    const baseTarget = {
+      id: "tako/release-pinned",
+      git: "https://github.com/takos-inc/release-pinned.git",
+      path: "deploy/takoform-edge-v2",
+      ref: "a".repeat(40),
+      releaseTag: "v2.5.5",
+    };
+    const refs = [
+      { ref: "refs/tags/v2.5.5", commit: "b".repeat(40) },
+      { ref: "refs/tags/v2.5.5^{}", commit: "c".repeat(40) },
+    ];
+    const mismatch = await checkListingConformance(baseTarget, {
+      requireImmutableRef: true,
+      resolveGitRefs: async () => refs,
+      checkoutSource: async () => {
+        checkoutCalled = true;
+        throw new Error("must not checkout a mismatched release");
+      },
+    });
+    expect(mismatch.ok).toBe(false);
+    expect(mismatch.violations.map((v) => v.code)).toContain(
+      "release_tag_commit_mismatch",
+    );
+    expect(mismatch.resolvedRef).toBe("v2.5.5");
+    expect(mismatch.resolvedCommit).toBe("c".repeat(40));
+    expect(checkoutCalled).toBe(false);
+
+    const missingTag = await checkListingConformance(
+      { ...baseTarget, releaseTag: "v2.5.6" },
+      {
+        requireImmutableRef: true,
+        resolveGitRefs: async () => refs,
+      },
+    );
+    expect(missingTag.violations.map((v) => v.code)).toContain(
+      "release_tag_unreachable",
+    );
+  });
+
   test("isImmutableGitRef accepts 40-char commit SHAs and SemVer tags and rejects mutable refs", () => {
     for (const valid of [
       "ae3838760248a6543e517cc5aa49fd5adc76fffc",
