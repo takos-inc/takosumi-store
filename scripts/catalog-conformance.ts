@@ -862,9 +862,7 @@ export function selectLatestStableGitTag(
   const seen = new Set<string>();
   for (const entry of refs) {
     if (!entry.ref.startsWith("refs/tags/")) continue;
-    const tag = entry.ref
-      .slice("refs/tags/".length)
-      .replace(/\^\{\}$/u, "");
+    const tag = entry.ref.slice("refs/tags/".length).replace(/\^\{\}$/u, "");
     if (seen.has(tag)) continue;
     seen.add(tag);
     const parsed = parseSemverTag(tag);
