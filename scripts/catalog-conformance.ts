@@ -848,6 +848,36 @@ export function selectTargetGitRef(
   return headCommit ? { ref: "HEAD", commit: headCommit } : null;
 }
 
+/** Resolve the highest stable (non-prerelease) SemVer tag and peeled commit. */
+export function selectLatestStableGitTag(
+  refs: readonly GitRemoteRef[],
+): { readonly ref: string; readonly commit: string } | null {
+  const byRef = new Map<string, string>();
+  for (const entry of refs) byRef.set(entry.ref, entry.commit);
+  const candidates: {
+    readonly tag: string;
+    readonly parsed: ParsedSemver;
+    readonly commit: string;
+  }[] = [];
+  const seen = new Set<string>();
+  for (const entry of refs) {
+    if (!entry.ref.startsWith("refs/tags/")) continue;
+    const tag = entry.ref
+      .slice("refs/tags/".length)
+      .replace(/\^\{\}$/u, "");
+    if (seen.has(tag)) continue;
+    seen.add(tag);
+    const parsed = parseSemverTag(tag);
+    if (!parsed || parsed.prerelease !== null) continue;
+    const commit =
+      byRef.get(`refs/tags/${tag}^{}`) ?? byRef.get(`refs/tags/${tag}`);
+    if (commit) candidates.push({ tag, parsed, commit });
+  }
+  candidates.sort((a, b) => compareSemver(b.parsed, a.parsed));
+  const latest = candidates[0];
+  return latest ? { ref: latest.tag, commit: latest.commit } : null;
+}
+
 export async function defaultResolveGitRefs(
   gitUrl: string,
 ): Promise<readonly GitRemoteRef[]> {
@@ -4383,6 +4413,21 @@ export async function checkListingConformance(
           message: `official listing "${target.id}" pins ${target.ref ?? "<missing>"}, but ${target.releaseTag} resolves to ${tagCommit}`,
         });
         return failEarly(target.releaseTag, tagCommit);
+      }
+      const latestStableTag = selectLatestStableGitTag(refs);
+      if (!latestStableTag) {
+        violations.push({
+          code: "stable_release_tag_missing",
+          message: `official listing "${target.id}" has no reachable stable SemVer release tag`,
+        });
+        return failEarly();
+      }
+      if (latestStableTag.ref !== target.releaseTag) {
+        violations.push({
+          code: "release_tag_not_latest",
+          message: `official listing "${target.id}" declares ${target.releaseTag}, but the latest stable release is ${latestStableTag.ref} (${latestStableTag.commit})`,
+        });
+        return failEarly(latestStableTag.ref, latestStableTag.commit);
       }
     }
     const selected = selectTargetGitRef(refs, target.ref);

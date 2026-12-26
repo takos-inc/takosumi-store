@@ -523,6 +523,19 @@ async function main(): Promise<void> {
   process.stdout.write(`source ${commit} (main)\n\n==> bun run check\n`);
   run("bun", ["run", "check"], { stdio: "inherit" });
 
+  process.stdout.write(
+    "\n==> verifying official source pins against latest stable tags and artifacts\n",
+  );
+  run(
+    "bun",
+    [
+      "scripts/check-catalog-conformance.ts",
+      "--include-in-development",
+      "--require-immutable-ref",
+    ],
+    { stdio: "inherit" },
+  );
+
   const manifestEnv = {
     ...process.env,
     TAKOSUMI_STORE_OFFICIAL_METADATA_MODE: "manifest-only",

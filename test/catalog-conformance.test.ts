@@ -21,6 +21,7 @@ import {
   parseLockfileProviders,
   parseLsRemoteOutput,
   parseSafeModulePath,
+  selectLatestStableGitTag,
   selectTargetGitRef,
   stripHclComments,
   DEFAULT_REQUIRED_EDGE_PROVIDER_VERSION,
@@ -175,6 +176,22 @@ describe("catalog conformance — Git ref & SemVer resolution", () => {
       commit: "3333333333333333333333333333333333333333",
     });
     expect(selectTargetGitRef(refs, "v9.9.9")).toBeNull();
+    expect(selectLatestStableGitTag(refs)).toEqual({
+      ref: "v0.1.14",
+      commit: "5555555555555555555555555555555555555555",
+    });
+  });
+
+  test("latest stable selection ignores higher prerelease tags", () => {
+    const refs = parseLsRemoteOutput(`
+1111111111111111111111111111111111111111\trefs/tags/v1.9.0
+2222222222222222222222222222222222222222\trefs/tags/v2.0.0-rc.1
+3333333333333333333333333333333333333333\trefs/tags/v1.10.0
+`);
+    expect(selectLatestStableGitTag(refs)).toEqual({
+      ref: "v1.10.0",
+      commit: "3333333333333333333333333333333333333333",
+    });
   });
 
   test("falls back to HEAD when repository has no SemVer tags", () => {
@@ -3259,6 +3276,20 @@ describe("catalog conformance — immutable Git ref enforcement", () => {
     );
     expect(missingTag.violations.map((v) => v.code)).toContain(
       "release_tag_unreachable",
+    );
+
+    const olderDeclaredTag = await checkListingConformance(
+      { ...baseTarget, ref: "b".repeat(40) },
+      {
+        requireImmutableRef: true,
+        resolveGitRefs: async () => [
+          { ref: "refs/tags/v2.5.5", commit: "b".repeat(40) },
+          { ref: "refs/tags/v2.5.6", commit: "c".repeat(40) },
+        ],
+      },
+    );
+    expect(olderDeclaredTag.violations.map((v) => v.code)).toContain(
+      "release_tag_not_latest",
     );
   });
 

@@ -77,6 +77,38 @@ pattern = "staging-a.takosumi.example.net"
     expect(workerImplementation).not.toContain("store.takosumi.com");
   });
 
+  test("network-gates official listing updates without adding the gate to staging deploys", () => {
+    const officialDeploy = readFileSync(
+      join(repo, "scripts/deploy-official-listings.ts"),
+      "utf8",
+    );
+    const sourceGate = officialDeploy.indexOf(
+      '"scripts/check-catalog-conformance.ts"',
+    );
+    const listingMaterialization = officialDeploy.indexOf(
+      '"scripts/load-official-listings.ts"',
+      sourceGate,
+    );
+    expect(sourceGate).toBeGreaterThan(-1);
+    expect(listingMaterialization).toBeGreaterThan(sourceGate);
+    expect(officialDeploy).toContain('"--include-in-development"');
+    expect(officialDeploy).toContain('"--require-immutable-ref"');
+
+    const deployEntrypoint = readFileSync(
+      join(repo, "scripts/deploy.mjs"),
+      "utf8",
+    );
+    const stagingDispatch = deployEntrypoint.indexOf(
+      "} else if (requested[0] === STAGING.surface)",
+    );
+    const nextDispatch = deployEntrypoint.indexOf("} else {", stagingDispatch);
+    expect(stagingDispatch).toBeGreaterThan(-1);
+    expect(nextDispatch).toBeGreaterThan(stagingDispatch);
+    expect(deployEntrypoint.slice(stagingDispatch, nextDispatch)).not.toContain(
+      "deploy-official-listings.ts",
+    );
+  });
+
   test("replays Wrangler's executable outdir bundle without rebundling", () => {
     const wrangler = join(repo, "node_modules/.bin/wrangler");
     expect(existsSync(wrangler)).toBe(true);
