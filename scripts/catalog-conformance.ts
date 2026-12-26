@@ -3927,6 +3927,30 @@ async function fetchDirectIdentityArtifact(
   return { ok: false, message: `failed to fetch ${url}` };
 }
 
+/**
+ * GitHub raw URLs can point at branches and tags as well as commits. A SHA256
+ * pin detects drift only when the artifact is fetched; keeping an old release
+ * installable requires the URL itself to keep naming the same Git tree. Other
+ * public artifact hosts are governed by their manifest digests and direct-GET
+ * checks; this rule is specific to GitHub's raw URL ref segment.
+ */
+function validateGitHubRawArtifactCommitRef(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null; // validatePublicHttpsArtifactUrl reports the malformed URL.
+  }
+  if (parsed.hostname.toLowerCase() !== "raw.githubusercontent.com")
+    return null;
+  const parts = parsed.pathname.split("/").filter(Boolean);
+  const ref = parts[2];
+  if (parts.length < 4 || !ref || !/^[a-f0-9]{40}$/u.test(ref)) {
+    return `${url} must use a 40-character Git commit SHA in the raw.githubusercontent.com ref segment; branch and tag URLs are mutable`;
+  }
+  return null;
+}
+
 export async function mapBounded<T, R>(
   items: readonly T[],
   limit: number,
@@ -3997,6 +4021,14 @@ export async function verifyArtifactManifests(
       violations.push({
         code: "invalid_manifest_sha256",
         message: `${pin.kind}_manifest_sha256 "${pin.sha256}" is not a 64-char lowercase hex SHA-256`,
+      });
+      continue;
+    }
+    const immutableRefError = validateGitHubRawArtifactCommitRef(pin.url);
+    if (immutableRefError) {
+      violations.push({
+        code: "artifact_manifest_mutable_ref",
+        message: `${pin.kind}_manifest_url ${immutableRefError}`,
       });
       continue;
     }
@@ -4134,6 +4166,16 @@ export async function verifyArtifactManifests(
             violation: {
               code: "artifact_file_invalid_path",
               message: `${pin.url} references ${pathErr}`,
+            },
+          };
+        }
+        const immutableRefError = validateGitHubRawArtifactCommitRef(url);
+        if (immutableRefError) {
+          return {
+            ok: false,
+            violation: {
+              code: "artifact_file_mutable_ref",
+              message: `${pin.url} file "${path}": ${immutableRefError}`,
             },
           };
         }

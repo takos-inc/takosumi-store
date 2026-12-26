@@ -355,6 +355,62 @@ locals {
 });
 
 describe("catalog conformance — artifact manifest & referenced file reachability", () => {
+  test("requires raw GitHub manifest and artifact URLs to pin an immutable commit", async () => {
+    const mutableManifestUrl =
+      "https://raw.githubusercontent.com/takos-inc/example/main/deploy/worker-manifest.json";
+    let mutableManifestFetched = false;
+    const mutableManifest = await verifyArtifactManifests(
+      [
+        {
+          kind: "worker",
+          url: mutableManifestUrl,
+          sha256: "a".repeat(64),
+        },
+      ],
+      (async () => {
+        mutableManifestFetched = true;
+        return new Response(null, { status: 200 });
+      }) as unknown as typeof fetch,
+    );
+    expect(mutableManifestFetched).toBe(false);
+    expect(mutableManifest.violations).toHaveLength(1);
+    expect(mutableManifest.violations[0]?.code).toBe(
+      "artifact_manifest_mutable_ref",
+    );
+    expect(mutableManifest.violations[0]?.message).toContain(
+      "40-character Git commit SHA",
+    );
+
+    const workerJs =
+      "export default { fetch() { return new Response('ok'); } };\n";
+    const manifestUrl = `https://raw.githubusercontent.com/takos-inc/example/${"b".repeat(40)}/deploy/worker-manifest.json`;
+    const manifestText = JSON.stringify({
+      entrypoint: "index.mjs",
+      files: [
+        {
+          path: "index.mjs",
+          url: "https://raw.githubusercontent.com/takos-inc/example/main/deploy/index.mjs",
+          sha256: sha256(workerJs),
+        },
+      ],
+    });
+    const nestedCalls: string[] = [];
+    const mutableFile = await verifyArtifactManifests(
+      [{ kind: "worker", url: manifestUrl, sha256: sha256(manifestText) }],
+      (async (input: RequestInfo | URL) => {
+        nestedCalls.push(String(input));
+        return new Response(manifestText, { status: 200 });
+      }) as unknown as typeof fetch,
+    );
+    expect(nestedCalls).toEqual([manifestUrl]);
+    expect(mutableFile.violations.map((violation) => violation.code)).toEqual([
+      "artifact_file_mutable_ref",
+    ]);
+    expect(mutableFile.violations[0]?.message).toContain(
+      "40-character Git commit SHA",
+    );
+  });
+
   test("verifies direct HTTP 200 identity manifests and all referenced files, and rejects redirects, compression, or hash mismatches", async () => {
     const workerJs =
       "export default { fetch() { return new Response('ok'); } };\n";
