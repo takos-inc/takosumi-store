@@ -80,6 +80,13 @@ const STATIC_HTML_HANDLING_AUTO_MODES = new Set([
   "force-trailing-slash",
 ]);
 
+// Worker/2.0.0 uses hyphenated routing modes. Older WorkerVersion
+// modules have their own vocabulary and are inspected separately.
+const EDGE_2_ASSET_ROUTING = {
+  html_handling: new Set([...STATIC_HTML_HANDLING_AUTO_MODES, "none"]),
+  not_found_handling: new Set(["none", "single-page-application", "404-page"]),
+};
+
 export const EDGE_RESOURCE_TO_FORM: Readonly<Record<string, string>> =
   Object.freeze({
     edge_module_worker: "ModuleWorker/1.0.0",
@@ -1881,7 +1888,7 @@ export function resolveHclObjectExpr(
   expr: string | undefined,
   locals: ReadonlyMap<string, string>,
   visited = new Set<string>(),
-  options: { readonly strict?: boolean } = {},
+  options: { readonly strict?: boolean; readonly unconditional?: boolean } = {},
 ): Map<string, string> | null {
   if (!expr) return null;
   const clean = unwrapOuterParens(stripHclComments(expr).trim());
@@ -1918,6 +1925,7 @@ export function resolveHclObjectExpr(
 
   const ternary = splitTopLevelHclTernary(clean);
   if (ternary) {
+    if (options.unconditional) return null;
     const thenAttrs = resolveHclObjectExpr(
       ternary.thenExpr,
       locals,
@@ -3150,6 +3158,33 @@ function resolveRelativeModuleSegments(
   return combined;
 }
 
+// The inventory may combine branches to find possible dependencies. A routing
+// error must come from a known literal, never a guess about count or variables.
+function workerAssetRoutingViolations(
+  expression: string | undefined,
+  locals: ReadonlyMap<string, string>,
+  location: string,
+): ConformanceViolation[] {
+  const resolve = (value: string | undefined) =>
+    resolveHclObjectExpr(value, locals, new Set(), {
+      strict: true,
+      unconditional: true,
+    });
+  const assets = resolve(resolve(expression)?.get("assets"));
+  if (!assets) return [];
+  const violations: ConformanceViolation[] = [];
+  for (const [field, allowed] of Object.entries(EDGE_2_ASSET_ROUTING)) {
+    const value = parseHclStringLiteral(assets.get(field));
+    if (value !== null && !allowed.has(value)) {
+      violations.push({
+        code: "invalid_edge_worker_asset_routing",
+        message: `${location} spec.assets.${field} must be one of ${[...allowed].join(", ")}`,
+      });
+    }
+  }
+  return violations;
+}
+
 export function auditModuleDirectory(
   repoDir: string,
   rawModulePath: string,
@@ -3485,6 +3520,15 @@ export function auditModuleDirectory(
             scopeParsed.locals,
           );
           if (assetsAttrs) {
+            if (resourceToForm[res.type] === "Worker/2.0.0") {
+              violations.push(
+                ...workerAssetRoutingViolations(
+                  assignments.get("spec"),
+                  scopeParsed.locals,
+                  `${scopePrefix}${res.type}.${res.name} (${scopeLabel}/${res.file})`,
+                ),
+              );
+            }
             if (htmlHandling === null) {
               if (assetsAttrs.has("html_handling")) {
                 htmlHandling = parseHclStringLiteral(

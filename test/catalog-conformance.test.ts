@@ -2713,6 +2713,57 @@ variable "schema_manifest_sha256" { type = string }
       ]);
     }));
 
+  test("checks literal asset routing on every Edge 2.0 Worker without guessing dynamic options", () =>
+    withTempRepo(async (repoDir) => {
+      const module = join(repoDir, "app");
+      await mkdir(module);
+      await writeFile(join(module, ".terraform.lock.hcl"), EDGE_V2_LOCKFILE);
+      const audit = async (assets: string) => {
+        await writeFile(
+          join(module, "main.tf"),
+          `
+locals {
+  routing = ${assets}
+}
+resource "edge_worker" "first" {
+  spec = { assets = { not_found_handling = "404-page" } }
+}
+resource "edge_worker" "app" {
+  spec = {
+    code   = { manifest = var.worker }
+    assets = local.routing
+  }
+}
+`,
+        );
+        return auditModuleDirectory(repoDir, "app", {
+          expectedEdgeProviderVersion: "2.0.0",
+        }).violations.filter(
+          (issue) => issue.code === "invalid_edge_worker_asset_routing",
+        );
+      };
+
+      const errors = await audit(
+        '{ html_handling = "auto_trailing_slash", not_found_handling = "single_page_application" }',
+      );
+      expect(errors).toHaveLength(2);
+      expect(errors[0]?.message).toContain("edge_worker.app");
+      expect(errors[0]?.message).toContain("auto-trailing-slash");
+      expect(errors[1]?.message).toContain("single-page-application");
+
+      for (const routing of [
+        '{ html_handling = "auto-trailing-slash", not_found_handling = "single-page-application" }',
+        '{ html_handling = "drop-trailing-slash", not_found_handling = "none" }',
+        '{ html_handling = "force-trailing-slash", not_found_handling = "404-page" }',
+        '{ html_handling = "none" }',
+        "{ not_found_handling = var.fallback }",
+        'merge({ not_found_handling = "old" }, var.options)',
+        'var.use_assets ? { not_found_handling = "old" } : null',
+      ]) {
+        expect(await audit(routing)).toEqual([]);
+      }
+    }));
+
   test("enforces static edge_worker HTML routing by html_handling and ASSETS guard by assets.binding under 2.0.0", () =>
     withTempRepo(async (repoDir) => {
       const indexHtml = `<html><body><a href="/editor">Editor</a></body></html>`;
