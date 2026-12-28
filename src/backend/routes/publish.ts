@@ -14,13 +14,15 @@ import {
   type ValidatedListingV2,
 } from "../lib/listing-validate.ts";
 import { isRehostedIconKey, rehostListingIcon } from "../lib/icon-rehost.ts";
+import { isReservedPublisherHandle } from "../db/publishers-store.ts";
 import {
   countListingIconReferences,
   createListing,
   createListingV2,
   getListingRow,
-  hardDeleteListing,
-  hideListing,
+  hardDeleteOwnerListing,
+  hideOwnerListing,
+  isModeratedListingStatus,
   listOwnedListings,
   listOwnedListingsV2,
   rowToListing,
@@ -29,6 +31,7 @@ import {
   slugTakenInScope,
   updateListingCore,
   updateListingV2Core,
+  type OwnerUpdateOutcome,
 } from "../db/listings-store.ts";
 import { normalizeSlug, slugIsValid } from "../lib/slug.ts";
 import type { StoreDb } from "../db/client.ts";
@@ -201,6 +204,14 @@ export function createPublishRoutes(
       );
     }
     const scope = auth.publisher.handle;
+    if (isReservedPublisherHandle(scope)) {
+      return jsonError(
+        c,
+        403,
+        "permission_denied",
+        "reserved handle cannot publish listings",
+      );
+    }
     const body = await c.req.json().catch(() => null);
     const result = validatePublishInputV2(body);
     if (!result.ok) {
@@ -298,6 +309,14 @@ export function createPublishRoutes(
     if (row.publisherId !== auth.publisher.id) {
       return jsonError(c, 403, "permission_denied", "not your listing");
     }
+    if (isModeratedListingStatus(row.status)) {
+      return jsonError(
+        c,
+        409,
+        "failed_precondition",
+        "listing was hidden by a moderator and cannot be modified",
+      );
+    }
     const body = await c.req.json().catch(() => null);
     const result = validatePublishInputV2(body);
     if (!result.ok) {
@@ -309,6 +328,18 @@ export function createPublishRoutes(
         result.errors,
       );
     }
+    if (
+      (row.status === "in_development" ||
+        row.status === "hidden_in_development") &&
+      row.gitIdentity !== result.value.source.git
+    ) {
+      return jsonError(
+        c,
+        409,
+        "failed_precondition",
+        "source git cannot be changed while listing is in_development",
+      );
+    }
     const core = await withRehostedIconV2(
       c.env,
       originOf(c),
@@ -316,9 +347,9 @@ export function createPublishRoutes(
       result.value,
       rehostIcon,
     );
-    let changed: boolean;
+    let outcome: OwnerUpdateOutcome;
     try {
-      changed = await updateListingV2Core(db, {
+      outcome = await updateListingV2Core(db, {
         id,
         expectedPublisherId: row.publisherId,
         core,
@@ -333,13 +364,29 @@ export function createPublishRoutes(
       );
       return jsonError(c, 409, "conflict", "git collides with another listing");
     }
-    if (!changed) {
+    if (outcome !== "updated") {
       await cleanupUnreferencedManagedIcon(
         c.env,
         originOf(c),
         db,
         core.iconUrl,
       );
+      if (outcome === "moderated") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "listing was hidden by a moderator and cannot be modified",
+        );
+      }
+      if (outcome === "in_development_source_locked") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "source git cannot be changed while listing is in_development",
+        );
+      }
       return jsonError(c, 409, "conflict", "listing ownership changed");
     }
     const updated = await getListingRow(db, id);
@@ -360,12 +407,38 @@ export function createPublishRoutes(
       return jsonError(c, 403, "permission_denied", "not your listing");
     }
     if (c.req.query("hard") === "true") {
-      if (!(await hardDeleteListing(db, id, row.publisherId))) {
+      const outcome = await hardDeleteOwnerListing(db, id, row.publisherId);
+      if (outcome === "moderated") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "listing was hidden by a moderator and cannot be deleted",
+        );
+      }
+      if (outcome === "in_development_locked") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "in_development listings cannot be hard-deleted by the publisher",
+        );
+      }
+      if (outcome !== "deleted") {
         return jsonError(c, 409, "conflict", "listing ownership changed");
       }
       await cleanupUnreferencedManagedIcon(c.env, originOf(c), db, row.iconUrl);
     } else {
-      if (!(await hideListing(db, id, row.publisherId))) {
+      const outcome = await hideOwnerListing(db, id, row.publisherId);
+      if (outcome === "moderated") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "listing was hidden by a moderator and cannot be modified",
+        );
+      }
+      if (outcome !== "updated") {
         return jsonError(c, 409, "conflict", "listing ownership changed");
       }
     }
@@ -401,6 +474,14 @@ export function createPublishRoutes(
         body.status,
         row.publisherId,
       );
+      if (outcome === "moderated") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "listing was hidden by a moderator and cannot be republished by the publisher",
+        );
+      }
       if (outcome === "forbidden_promotion") {
         return jsonError(
           c,
@@ -437,6 +518,14 @@ export function createPublishRoutes(
       );
     }
     const scope = auth.publisher.handle;
+    if (isReservedPublisherHandle(scope)) {
+      return jsonError(
+        c,
+        403,
+        "permission_denied",
+        "reserved handle cannot publish listings",
+      );
+    }
     const body = await c.req.json().catch(() => null);
     const result = validatePublishInput(body);
     if (!result.ok) {
@@ -538,6 +627,14 @@ export function createPublishRoutes(
     if (row.publisherId !== auth.publisher.id) {
       return jsonError(c, 403, "permission_denied", "not your listing");
     }
+    if (isModeratedListingStatus(row.status)) {
+      return jsonError(
+        c,
+        409,
+        "failed_precondition",
+        "listing was hidden by a moderator and cannot be modified",
+      );
+    }
     const body = await c.req.json().catch(() => null);
     const result = validatePublishInput(body);
     if (!result.ok) {
@@ -549,6 +646,18 @@ export function createPublishRoutes(
         result.errors,
       );
     }
+    if (
+      (row.status === "in_development" ||
+        row.status === "hidden_in_development") &&
+      row.gitIdentity !== result.value.source.git
+    ) {
+      return jsonError(
+        c,
+        409,
+        "failed_precondition",
+        "source git cannot be changed while listing is in_development",
+      );
+    }
     const core = await withRehostedIcon(
       c.env,
       originOf(c),
@@ -556,9 +665,9 @@ export function createPublishRoutes(
       result.value,
       rehostIcon,
     );
-    let changed: boolean;
+    let outcome: OwnerUpdateOutcome;
     try {
-      changed = await updateListingCore(db, {
+      outcome = await updateListingCore(db, {
         id,
         expectedPublisherId: row.publisherId,
         core,
@@ -578,13 +687,29 @@ export function createPublishRoutes(
         "git+path collides with another listing",
       );
     }
-    if (!changed) {
+    if (outcome !== "updated") {
       await cleanupUnreferencedManagedIcon(
         c.env,
         originOf(c),
         db,
         core.iconUrl,
       );
+      if (outcome === "moderated") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "listing was hidden by a moderator and cannot be modified",
+        );
+      }
+      if (outcome === "in_development_source_locked") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "source git cannot be changed while listing is in_development",
+        );
+      }
       return jsonError(c, 409, "conflict", "listing ownership changed");
     }
     const updated = await getListingRow(db, id);
@@ -605,12 +730,38 @@ export function createPublishRoutes(
       return jsonError(c, 403, "permission_denied", "not your listing");
     }
     if (c.req.query("hard") === "true") {
-      if (!(await hardDeleteListing(db, id, row.publisherId))) {
+      const outcome = await hardDeleteOwnerListing(db, id, row.publisherId);
+      if (outcome === "moderated") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "listing was hidden by a moderator and cannot be deleted",
+        );
+      }
+      if (outcome === "in_development_locked") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "in_development listings cannot be hard-deleted by the publisher",
+        );
+      }
+      if (outcome !== "deleted") {
         return jsonError(c, 409, "conflict", "listing ownership changed");
       }
       await cleanupUnreferencedManagedIcon(c.env, originOf(c), db, row.iconUrl);
     } else {
-      if (!(await hideListing(db, id, row.publisherId))) {
+      const outcome = await hideOwnerListing(db, id, row.publisherId);
+      if (outcome === "moderated") {
+        return jsonError(
+          c,
+          409,
+          "failed_precondition",
+          "listing was hidden by a moderator and cannot be modified",
+        );
+      }
+      if (outcome !== "updated") {
         return jsonError(c, 409, "conflict", "listing ownership changed");
       }
     }
@@ -647,6 +798,14 @@ export function createPublishRoutes(
       status,
       row.publisherId,
     );
+    if (outcome === "moderated") {
+      return jsonError(
+        c,
+        409,
+        "failed_precondition",
+        "listing was hidden by a moderator and cannot be republished by the publisher",
+      );
+    }
     if (outcome === "forbidden_promotion") {
       return jsonError(
         c,

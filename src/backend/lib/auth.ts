@@ -1,8 +1,33 @@
 import type { StoreDb } from "../db/client.ts";
 import { getPublisherById, type Publisher } from "../db/publishers-store.ts";
+import type { Env } from "../types.ts";
 import { isSecureRequest } from "./db-context.ts";
 import { lookupSessionPublisherId, parseSessionCookie } from "./session.ts";
 import { jsonError, type TcsContext } from "./http.ts";
+
+/** Parse the operator-configured moderator OIDC subject allowlist. */
+export function moderatorSubs(env: Pick<Env, "TCS_MODERATOR_SUBS">): string[] {
+  return (env.TCS_MODERATOR_SUBS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** True when an OIDC subject is currently listed in `TCS_MODERATOR_SUBS`. */
+export function isModeratorSub(
+  env: Pick<Env, "TCS_MODERATOR_SUBS">,
+  sub: string,
+): boolean {
+  return Boolean(sub) && moderatorSubs(env).includes(sub);
+}
+
+/** Derive live publisher role from `TCS_MODERATOR_SUBS` (fail closed). */
+export function effectivePublisherRole(
+  env: Pick<Env, "TCS_MODERATOR_SUBS">,
+  publisher: Pick<Publisher, "oidcSub">,
+): "publisher" | "moderator" {
+  return isModeratorSub(env, publisher.oidcSub) ? "moderator" : "publisher";
+}
 
 /** Salt for session-token hashing (a dev fallback keeps local login working). */
 export function sessionSalt(c: TcsContext): string {

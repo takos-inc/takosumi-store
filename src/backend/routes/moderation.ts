@@ -2,11 +2,15 @@ import { Hono } from "hono";
 import type { Env, Variables } from "../types.ts";
 import { jsonError, type TcsContext } from "../lib/http.ts";
 import { defaultResolveDb, type DbResolver } from "../lib/db-context.ts";
-import { currentPublisher, requirePublisher } from "../lib/auth.ts";
+import {
+  currentPublisher,
+  isModeratorSub,
+  requirePublisher,
+} from "../lib/auth.ts";
 import type { StoreDb } from "../db/client.ts";
 import {
   getListingRow,
-  hideListing,
+  moderateHideListing,
   restoreHiddenListing,
   setListingBadges,
   setListingStatus,
@@ -91,7 +95,7 @@ async function reportKeys(
 async function requireModerator(c: TcsContext, db: StoreDb) {
   const auth = await requirePublisher(c, db);
   if (!auth.ok) return auth;
-  if (auth.publisher.role !== "moderator") {
+  if (!isModeratorSub(c.env, auth.publisher.oidcSub)) {
     return {
       ok: false as const,
       response: jsonError(
@@ -223,7 +227,7 @@ export function createModerationRoutes(
     const mod = await requireModerator(c, db);
     if (!mod.ok) return mod.response;
     const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
-    if (!(await hideListing(db, id))) {
+    if (!(await moderateHideListing(db, id))) {
       return jsonError(c, 404, "not_found", "no such listing");
     }
     return c.json({ ok: true, status: "hidden" as const });
@@ -269,7 +273,7 @@ export function createModerationRoutes(
       }
       const status: ListingStatus = target;
       if (status === "hidden") {
-        await hideListing(db, id);
+        await moderateHideListing(db, id);
       } else {
         await setListingStatus(db, id, status);
       }
