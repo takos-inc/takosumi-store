@@ -541,3 +541,38 @@ test("HTTP development cookie and incomplete callback preserve scoped cleanup se
     h.close();
   }
 });
+
+test("OIDC callback syncs moderator grant and revocation on subsequent logins", async () => {
+  const h = await fixture();
+  try {
+    // First login with subject listed in TCS_MODERATOR_SUBS grants moderator role.
+    (h.env as { TCS_MODERATOR_SUBS?: string }).TCS_MODERATOR_SUBS =
+      "local-subject";
+    const first = await h.start("/");
+    const firstRes = await h.callback(first);
+    expect(firstRes.status).toBe(302);
+    expect((await h.db.select().from(publishers))[0]?.role).toBe("moderator");
+
+    // Subsequent login after removing subject from TCS_MODERATOR_SUBS demotes DB role and /account/me.
+    (h.env as { TCS_MODERATOR_SUBS?: string }).TCS_MODERATOR_SUBS = "";
+    const second = await h.start("/");
+    const secondRes = await h.callback(second);
+    expect(secondRes.status).toBe(302);
+    expect((await h.db.select().from(publishers))[0]?.role).toBe("publisher");
+
+    const sessionCookie = secondRes.headers
+      .getSetCookie()
+      .find((v) => v.startsWith("__Host-tcs_session="))!
+      .split(";", 1)[0]!;
+    const me = await h.app.fetch(
+      new Request("https://store.test/account/me", {
+        headers: { cookie: sessionCookie },
+      }),
+      h.env,
+    );
+    expect(me.status).toBe(200);
+    expect((await me.json()).publisher.role).toBe("publisher");
+  } finally {
+    h.close();
+  }
+});

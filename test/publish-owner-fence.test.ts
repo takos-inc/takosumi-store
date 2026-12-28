@@ -2,8 +2,7 @@ import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import type { StoreDb } from "../src/backend/db/client.ts";
 import { getListingRow } from "../src/backend/db/listings-store.ts";
-import { setPublisherHandle } from "../src/backend/db/publishers-store.ts";
-import { listings } from "../src/backend/db/schema.ts";
+import { listings, publishers } from "../src/backend/db/schema.ts";
 import { createPublishRoutes } from "../src/backend/routes/publish.ts";
 import { createReadRoutes } from "../src/backend/routes/spec-read.ts";
 import { createTestDb } from "./helpers/test-db.ts";
@@ -171,15 +170,10 @@ for (const version of [1, 2] as const) {
             })
           ).status,
         ).toBe(200);
-        expect(
-          (
-            await setPublisherHandle(db, {
-              id: alice.publisherId,
-              handle: "alice-renamed",
-              now: new Date(),
-            })
-          ).ok,
-        ).toBe(true);
+        await db
+          .update(publishers)
+          .set({ handle: "alice-renamed" })
+          .where(eq(publishers.id, alice.publisherId));
         const bob = await login(db, { handle: "alice" });
         expect(
           (
@@ -348,15 +342,10 @@ for (const version of [1, 2] as const) {
             })
           ).status,
         ).toBe(200);
-        expect(
-          (
-            await setPublisherHandle(db, {
-              id: alice.publisherId,
-              handle: "alice-renamed",
-              now: new Date(),
-            })
-          ).ok,
-        ).toBe(true);
+        await db
+          .update(publishers)
+          .set({ handle: "alice-renamed" })
+          .where(eq(publishers.id, alice.publisherId));
         const bob = await login(db, { handle: "alice" });
         icon = replacementIcon;
         expect(

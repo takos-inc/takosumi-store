@@ -8,7 +8,7 @@ import { canonicalTcsGitUrl } from "../../../spec/listing-source.ts";
 export type GitUrlError = "required" | "invalid" | null;
 export type LogoUrlError = "invalid" | null;
 export type SlugError = "invalid" | "required_ascii" | null;
-export type HandleError = "required" | "invalid" | null;
+export type HandleError = "required" | "invalid" | "reserved" | null;
 export type TextLengthError = "too_long" | null;
 
 export const MAX_NAME_LENGTH = 120;
@@ -17,8 +17,22 @@ export const MAX_TAGS = 8;
 export const MAX_TAG_LENGTH = 24;
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
-// Matches `src/backend/db/publishers-store.ts` (`HANDLE`).
+// Matches `src/backend/db/publishers-store.ts` (`HANDLE` & `RESERVED_PUBLISHER_HANDLES`).
 const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
+export const RESERVED_HANDLES: ReadonlySet<string> = new Set([
+  "tako",
+  "publish",
+  "manage",
+  "account",
+  "moderation",
+  "tcs",
+  "icons",
+  "healthz",
+  "readyz",
+  "assets",
+  "brand",
+  "artifacts",
+]);
 const BLOCKED_LOCAL_SUFFIXES = [
   ".localhost",
   ".local",
@@ -81,7 +95,8 @@ export function validateSlug(raw: string): SlugError {
 export function validateHandle(raw: string): HandleError {
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed) return "required";
-  return HANDLE_RE.test(trimmed) ? null : "invalid";
+  if (!HANDLE_RE.test(trimmed)) return "invalid";
+  return RESERVED_HANDLES.has(trimmed) ? "reserved" : null;
 }
 
 export function validateNameLength(raw: string): TextLengthError {

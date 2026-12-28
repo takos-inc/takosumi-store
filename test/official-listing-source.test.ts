@@ -546,7 +546,7 @@ describe("official listing source authority", () => {
 
     expect(result.stdout).not.toContain("https://github.com/tako0614/");
     expect(result.stdout).toContain(
-      "status=CASE WHEN listings.status IN ('hidden', 'hidden_in_development') THEN listings.status ELSE excluded.status END",
+      "status=CASE WHEN listings.status IN ('hidden', 'hidden_in_development', 'moderated_hidden', 'moderated_hidden_in_development') THEN listings.status ELSE excluded.status END",
     );
   });
 

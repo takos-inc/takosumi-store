@@ -33,6 +33,8 @@ import {
 } from "../lib/session.ts";
 import {
   currentPublisher,
+  effectivePublisherRole,
+  isModeratorSub,
   requirePublisher,
   sessionSalt,
 } from "../lib/auth.ts";
@@ -44,21 +46,14 @@ import {
   type Publisher,
 } from "../db/publishers-store.ts";
 
-function publicPublisher(p: Publisher) {
+function publicPublisher(p: Publisher, env: Env) {
   return {
     id: p.id,
     handle: p.handle,
     displayName: p.displayName,
     email: p.email,
-    role: p.role,
+    role: effectivePublisherRole(env, p),
   };
-}
-
-function moderatorSubs(env: Env): string[] {
-  return (env.TCS_MODERATOR_SUBS ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
 }
 
 export function createAccountRoutes(
@@ -187,7 +182,7 @@ export function createAccountRoutes(
       ...(identity.name ? { name: identity.name } : {}),
       ...(identity.email ? { email: identity.email } : {}),
       now,
-      firstIsModerator: moderatorSubs(c.env).includes(identity.sub),
+      isModerator: isModeratorSub(c.env, identity.sub),
     });
     const token = randomToken();
     await createSession(db, {
@@ -208,7 +203,7 @@ export function createAccountRoutes(
     const publisher = await currentPublisher(c, resolveDb(c));
     if (!publisher)
       return jsonError(c, 401, "unauthenticated", "not signed in");
-    return c.json({ publisher: publicPublisher(publisher) });
+    return c.json({ publisher: publicPublisher(publisher, c.env) });
   });
 
   app.post("/account/handle", async (c: TcsContext) => {
@@ -225,12 +220,26 @@ export function createAccountRoutes(
       now: new Date(),
     });
     if (!r.ok) {
-      return r.reason === "taken"
-        ? jsonError(c, 409, "conflict", "handle already taken")
-        : jsonError(c, 400, "invalid_argument", "invalid handle");
+      if (r.reason === "already_set") {
+        return jsonError(
+          c,
+          409,
+          "conflict",
+          "handle is already set and cannot be changed",
+        );
+      }
+      if (r.reason === "taken") {
+        return jsonError(c, 409, "conflict", "handle already taken");
+      }
+      if (r.reason === "reserved") {
+        return jsonError(c, 400, "invalid_argument", "handle is reserved");
+      }
+      return jsonError(c, 400, "invalid_argument", "invalid handle");
     }
     const updated = await getPublisherById(db, auth.publisher.id);
-    return c.json({ publisher: updated ? publicPublisher(updated) : null });
+    return c.json({
+      publisher: updated ? publicPublisher(updated, c.env) : null,
+    });
   });
 
   app.post("/account/logout", async (c: TcsContext) => {

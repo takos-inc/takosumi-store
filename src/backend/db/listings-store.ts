@@ -111,18 +111,33 @@ const IN_DEVELOPMENT_BADGE = {
 } as const;
 
 export type ListingStatus = "visible" | "in_development" | "hidden";
-export type StoredListingStatus = ListingStatus | "hidden_in_development";
+export type StoredListingStatus =
+  | ListingStatus
+  | "hidden_in_development"
+  | "moderated_hidden"
+  | "moderated_hidden_in_development";
+
+export function isModeratedListingStatus(status: string): boolean {
+  return (
+    status === "moderated_hidden" ||
+    status === "moderated_hidden_in_development"
+  );
+}
+
+export function isHiddenListingStatus(status: string): boolean {
+  return (
+    status === "hidden" ||
+    status === "hidden_in_development" ||
+    isModeratedListingStatus(status)
+  );
+}
 
 export function normalizeListingStatus(status: string): ListingStatus {
-  if (status === "hidden" || status === "hidden_in_development") {
+  if (isHiddenListingStatus(status)) {
     return "hidden";
   }
   if (status === "in_development") return "in_development";
   return "visible";
-}
-
-export function isHiddenListingStatus(status: string): boolean {
-  return status === "hidden" || status === "hidden_in_development";
 }
 
 export function rowToListingV2(row: ListingRow): ListingV2 {
@@ -605,6 +620,20 @@ export async function countListingsInScope(
   return Number(rows[0]?.c ?? 0);
 }
 
+/** Count every row owned by a publisher across all scopes and statuses. */
+export async function countListingsByPublisher(
+  db: StoreDb,
+  publisherId: string,
+): Promise<number> {
+  const rows = (await db
+    .select({ c: sql<number>`count(*)` })
+    .from(listings)
+    .where(eq(listings.publisherId, publisherId))) as {
+    c: number;
+  }[];
+  return Number(rows[0]?.c ?? 0);
+}
+
 // ---------------------------------------------------------------------------
 // Facet counts (ServerInfo)
 // ---------------------------------------------------------------------------
@@ -838,18 +867,26 @@ export async function createListing(
       ${row.publisherId}, ${row.publisherHandle}, ${row.publisherDisplayName},
       ${row.badges}, ${row.status}, ${row.createdAt}, ${row.updatedAt}
     WHERE (
-      SELECT count(*) FROM listings WHERE scope = ${input.scope}
+      SELECT count(*) FROM listings
+      WHERE publisher_id = ${row.publisherId}
+         OR scope = ${input.scope}
     ) < ${max}
+      AND NOT EXISTS (
+        SELECT 1 FROM listings foreign_scope
+        WHERE foreign_scope.scope = ${input.scope}
+          AND (foreign_scope.publisher_id IS NULL OR foreign_scope.publisher_id != ${row.publisherId})
+      )
     ON CONFLICT DO NOTHING
     RETURNING id
   `);
   if (inserted.length !== 1) {
+    const [publisherCount, scopeCount] = await Promise.all([
+      countListingsByPublisher(db, input.publisher.id),
+      countListingsInScope(db, input.scope),
+    ]);
     return {
       ok: false,
-      reason:
-        (await countListingsInScope(db, input.scope)) >= max
-          ? "quota"
-          : "conflict",
+      reason: publisherCount >= max || scopeCount >= max ? "quota" : "conflict",
     };
   }
   const created = await getListingRow(db, input.id);
@@ -899,8 +936,15 @@ export async function createListingV2(
       ${row.publisherId}, ${row.publisherHandle}, ${row.publisherDisplayName},
       ${row.badges}, ${row.status}, ${row.createdAt}, ${row.updatedAt}
     WHERE (
-      SELECT count(*) FROM listings WHERE scope = ${input.scope}
+      SELECT count(*) FROM listings
+      WHERE publisher_id = ${row.publisherId}
+         OR scope = ${input.scope}
     ) < ${max}
+      AND NOT EXISTS (
+        SELECT 1 FROM listings foreign_scope
+        WHERE foreign_scope.scope = ${input.scope}
+          AND (foreign_scope.publisher_id IS NULL OR foreign_scope.publisher_id != ${row.publisherId})
+      )
       AND NOT EXISTS (
         SELECT 1 FROM listings existing
         WHERE existing.git_identity = ${row.gitIdentity}
@@ -909,18 +953,22 @@ export async function createListingV2(
     RETURNING id
   `);
   if (inserted.length !== 1) {
+    const [publisherCount, scopeCount] = await Promise.all([
+      countListingsByPublisher(db, input.publisher.id),
+      countListingsInScope(db, input.scope),
+    ]);
     return {
       ok: false,
-      reason:
-        (await countListingsInScope(db, input.scope)) >= max
-          ? "quota"
-          : "conflict",
+      reason: publisherCount >= max || scopeCount >= max ? "quota" : "conflict",
     };
   }
   const created = await getListingRow(db, input.id);
   if (!created) throw new Error("created v2 listing disappeared");
   return { ok: true, listing: rowToListingV2(created) };
 }
+
+export type OwnerUpdateOutcome =
+  "updated" | "moderated" | "in_development_source_locked" | "conflict";
 
 export async function updateListingCore(
   db: StoreDb,
@@ -930,7 +978,7 @@ export async function updateListingCore(
     core: ValidatedListing;
     now: Date;
   },
-): Promise<boolean> {
+): Promise<OwnerUpdateOutcome> {
   const { core } = input;
   if (await findBySource(db, core.source.git, core.source.path, input.id)) {
     throw new Error("source_conflict");
@@ -960,10 +1008,24 @@ export async function updateListingCore(
       and(
         eq(listings.id, input.id),
         eq(listings.publisherId, input.expectedPublisherId),
+        sql`${listings.status} NOT IN ('moderated_hidden', 'moderated_hidden_in_development')`,
+        sql`(${listings.status} NOT IN ('in_development', 'hidden_in_development') OR ${listings.gitIdentity} = ${core.source.git})`,
       ),
     )
     .returning({ id: listings.id });
-  return changed.length === 1;
+  if (changed.length === 1) return "updated";
+  const current = await getListingRow(db, input.id);
+  if (current && current.publisherId === input.expectedPublisherId) {
+    if (isModeratedListingStatus(current.status)) return "moderated";
+    if (
+      (current.status === "in_development" ||
+        current.status === "hidden_in_development") &&
+      current.gitIdentity !== core.source.git
+    ) {
+      return "in_development_source_locked";
+    }
+  }
+  return "conflict";
 }
 
 /** Update v2 presentation metadata while preserving legacy internal path data. */
@@ -975,7 +1037,7 @@ export async function updateListingV2Core(
     core: ValidatedListingV2;
     now: Date;
   },
-): Promise<boolean> {
+): Promise<OwnerUpdateOutcome> {
   if (await findByCanonicalGit(db, input.core.source.git, input.id)) {
     throw new Error("source_conflict");
   }
@@ -1000,10 +1062,24 @@ export async function updateListingV2Core(
       and(
         eq(listings.id, input.id),
         eq(listings.publisherId, input.expectedPublisherId),
+        sql`${listings.status} NOT IN ('moderated_hidden', 'moderated_hidden_in_development')`,
+        sql`(${listings.status} NOT IN ('in_development', 'hidden_in_development') OR ${listings.gitIdentity} = ${input.core.source.git})`,
       ),
     )
     .returning({ id: listings.id });
-  return changed.length === 1;
+  if (changed.length === 1) return "updated";
+  const current = await getListingRow(db, input.id);
+  if (current && current.publisherId === input.expectedPublisherId) {
+    if (isModeratedListingStatus(current.status)) return "moderated";
+    if (
+      (current.status === "in_development" ||
+        current.status === "hidden_in_development") &&
+      current.gitIdentity !== input.core.source.git
+    ) {
+      return "in_development_source_locked";
+    }
+  }
+  return "conflict";
 }
 
 export async function setListingStatus(
@@ -1030,6 +1106,60 @@ export async function setListingStatus(
 }
 
 /**
+ * Moderator-enforced takedown. Preserves whether the listing was previously
+ * `in_development` so a subsequent moderator `/show` never promotes it to
+ * `visible`, while locking out owner self-republish, edits, and deletion.
+ */
+export async function moderateHideListing(
+  db: StoreDb,
+  id: string,
+): Promise<boolean> {
+  const changed = await db
+    .update(listings)
+    .set({
+      status: sql<string>`CASE WHEN ${listings.status} IN ('in_development', 'hidden_in_development', 'moderated_hidden_in_development') THEN 'moderated_hidden_in_development' ELSE 'moderated_hidden' END`,
+    })
+    .where(eq(listings.id, id))
+    .returning({ id: listings.id });
+  return changed.length === 1;
+}
+
+/**
+ * Publisher-scoped hide: unlists an owner's listing while preserving
+ * `in_development` as `hidden_in_development`, and refuses to overwrite a
+ * moderator-hidden listing back into an owner-reversible state.
+ */
+export async function hideOwnerListing(
+  db: StoreDb,
+  id: string,
+  expectedPublisherId: string,
+): Promise<"updated" | "moderated" | "conflict"> {
+  const changed = await db
+    .update(listings)
+    .set({
+      status: sql<string>`CASE WHEN ${listings.status} IN ('in_development', 'hidden_in_development') THEN 'hidden_in_development' ELSE 'hidden' END`,
+    })
+    .where(
+      and(
+        eq(listings.id, id),
+        eq(listings.publisherId, expectedPublisherId),
+        sql`${listings.status} NOT IN ('moderated_hidden', 'moderated_hidden_in_development')`,
+      ),
+    )
+    .returning({ id: listings.id });
+  if (changed.length === 1) return "updated";
+  const current = await getListingRow(db, id);
+  if (
+    current &&
+    current.publisherId === expectedPublisherId &&
+    isModeratedListingStatus(current.status)
+  ) {
+    return "moderated";
+  }
+  return "conflict";
+}
+
+/**
  * Hide a listing while preserving whether it was previously `in_development`
  * so a subsequent un-hide (`restoreHiddenListing`) restores its intended status
  * instead of promoting an `in_development` listing to `visible`.
@@ -1039,26 +1169,16 @@ export async function hideListing(
   id: string,
   expectedPublisherId?: string,
 ): Promise<boolean> {
-  const changed = await db
-    .update(listings)
-    .set({
-      status: sql<string>`CASE WHEN ${listings.status} IN ('in_development', 'hidden_in_development') THEN 'hidden_in_development' ELSE 'hidden' END`,
-    })
-    .where(
-      and(
-        eq(listings.id, id),
-        expectedPublisherId === undefined
-          ? undefined
-          : eq(listings.publisherId, expectedPublisherId),
-      ),
-    )
-    .returning({ id: listings.id });
-  return changed.length === 1;
+  if (expectedPublisherId !== undefined) {
+    return (await hideOwnerListing(db, id, expectedPublisherId)) === "updated";
+  }
+  return moderateHideListing(db, id);
 }
 
 /**
- * Restore a hidden listing to its pre-hide availability (`visible` or
- * `in_development`) without ever promoting `in_development` to `visible`.
+ * Restore a hidden or moderator-hidden listing to its pre-hide availability
+ * (`visible` or `in_development`) without ever promoting `in_development` to
+ * `visible`.
  */
 export async function restoreHiddenListing(
   db: StoreDb,
@@ -1067,7 +1187,7 @@ export async function restoreHiddenListing(
   const changed = (await db
     .update(listings)
     .set({
-      status: sql<string>`CASE WHEN ${listings.status} IN ('in_development', 'hidden_in_development') THEN 'in_development' ELSE 'visible' END`,
+      status: sql<string>`CASE WHEN ${listings.status} IN ('in_development', 'hidden_in_development', 'moderated_hidden_in_development') THEN 'in_development' ELSE 'visible' END`,
     })
     .where(eq(listings.id, id))
     .returning({ status: listings.status })) as { status: string }[];
@@ -1078,19 +1198,17 @@ export async function restoreHiddenListing(
 /**
  * Publisher-scoped visibility change: lets the current owner hide a listing
  * (preserving `in_development` as `hidden_in_development`) or republish a
- * `hidden` listing back to `visible`, while refusing to promote an
- * `in_development` / `hidden_in_development` listing to `visible`.
+ * self-hidden listing back to `visible`, while refusing moderator-hidden rows
+ * and refusing to promote `in_development` / `hidden_in_development` rows.
  */
 export async function setOwnerListingStatus(
   db: StoreDb,
   id: string,
   status: "visible" | "hidden",
   expectedPublisherId: string,
-): Promise<"updated" | "forbidden_promotion" | "conflict"> {
+): Promise<"updated" | "moderated" | "forbidden_promotion" | "conflict"> {
   if (status === "hidden") {
-    return (await hideListing(db, id, expectedPublisherId))
-      ? "updated"
-      : "conflict";
+    return hideOwnerListing(db, id, expectedPublisherId);
   }
   const changed = await db
     .update(listings)
@@ -1099,19 +1217,22 @@ export async function setOwnerListingStatus(
       and(
         eq(listings.id, id),
         eq(listings.publisherId, expectedPublisherId),
-        sql`${listings.status} NOT IN ('in_development', 'hidden_in_development')`,
+        sql`${listings.status} NOT IN ('in_development', 'hidden_in_development', 'moderated_hidden', 'moderated_hidden_in_development')`,
       ),
     )
     .returning({ id: listings.id });
   if (changed.length === 1) return "updated";
   const current = await getListingRow(db, id);
-  if (
-    current &&
-    current.publisherId === expectedPublisherId &&
-    (current.status === "in_development" ||
-      current.status === "hidden_in_development")
-  ) {
-    return "forbidden_promotion";
+  if (current && current.publisherId === expectedPublisherId) {
+    if (isModeratedListingStatus(current.status)) {
+      return "moderated";
+    }
+    if (
+      current.status === "in_development" ||
+      current.status === "hidden_in_development"
+    ) {
+      return "forbidden_promotion";
+    }
   }
   return "conflict";
 }
@@ -1127,18 +1248,52 @@ export async function setListingBadges(
     .where(eq(listings.id, id));
 }
 
+export type OwnerHardDeleteOutcome =
+  "deleted" | "moderated" | "in_development_locked" | "conflict";
+
+/**
+ * Hard-delete an owner's listing only when it is in a publisher-controlled
+ * state (`visible` or self-`hidden`). Refuses moderator-hidden rows and
+ * `in_development` / `hidden_in_development` rows so publishers cannot delete
+ * and immediately re-publish a held repository as `visible`.
+ */
+export async function hardDeleteOwnerListing(
+  db: StoreDb,
+  id: string,
+  expectedPublisherId: string,
+): Promise<OwnerHardDeleteOutcome> {
+  const changed = await db
+    .delete(listings)
+    .where(
+      and(
+        eq(listings.id, id),
+        eq(listings.publisherId, expectedPublisherId),
+        sql`${listings.status} IN ('visible', 'hidden')`,
+      ),
+    )
+    .returning({ id: listings.id });
+  if (changed.length === 1) return "deleted";
+  const current = await getListingRow(db, id);
+  if (current && current.publisherId === expectedPublisherId) {
+    if (isModeratedListingStatus(current.status)) return "moderated";
+    if (
+      current.status === "in_development" ||
+      current.status === "hidden_in_development"
+    ) {
+      return "in_development_locked";
+    }
+  }
+  return "conflict";
+}
+
 export async function hardDeleteListing(
   db: StoreDb,
   id: string,
   expectedPublisherId: string,
 ): Promise<boolean> {
-  const changed = await db
-    .delete(listings)
-    .where(
-      and(eq(listings.id, id), eq(listings.publisherId, expectedPublisherId)),
-    )
-    .returning({ id: listings.id });
-  return changed.length === 1;
+  return (
+    (await hardDeleteOwnerListing(db, id, expectedPublisherId)) === "deleted"
+  );
 }
 
 /** Count all live references before deleting a shared digest-addressed icon. */
@@ -1154,7 +1309,10 @@ export async function countListingIconReferences(
 }
 
 /** A publisher's own listing carries its (owner-only) visibility status. */
-export type OwnedListing = Listing & { readonly status: ListingStatus };
+export type OwnedListing = Listing & {
+  readonly status: ListingStatus;
+  readonly moderated: boolean;
+};
 
 /** List a publisher's own listings (any status), newest first. */
 export async function listOwnedListings(
@@ -1169,6 +1327,7 @@ export async function listOwnedListings(
   return rows.map((row) => ({
     ...rowToListing(row),
     status: normalizeListingStatus(row.status),
+    moderated: isModeratedListingStatus(row.status),
   }));
 }
 
@@ -1176,7 +1335,12 @@ export async function listOwnedListings(
 export async function listOwnedListingsV2(
   db: StoreDb,
   publisherId: string,
-): Promise<(ListingV2 & { readonly status: ListingStatus })[]> {
+): Promise<
+  (ListingV2 & {
+    readonly status: ListingStatus;
+    readonly moderated: boolean;
+  })[]
+> {
   const rows = (await db
     .select()
     .from(listings)
@@ -1185,6 +1349,7 @@ export async function listOwnedListingsV2(
   return rows.map((row) => ({
     ...rowToListingV2(row),
     status: normalizeListingStatus(row.status),
+    moderated: isModeratedListingStatus(row.status),
   }));
 }
 

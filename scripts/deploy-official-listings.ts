@@ -16,6 +16,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { getTableColumns } from "drizzle-orm";
+import { isHiddenListingStatus } from "../src/backend/db/listings-store.ts";
 import { listings } from "../src/backend/db/schema.ts";
 import {
   officialListingToInsert,
@@ -252,7 +253,8 @@ function isProtectedField(
   // transition between visible and in_development.
   if (
     field === "status" &&
-    (before?.status === "hidden" || before?.status === "hidden_in_development")
+    typeof before?.status === "string" &&
+    isHiddenListingStatus(before.status)
   ) {
     return true;
   }

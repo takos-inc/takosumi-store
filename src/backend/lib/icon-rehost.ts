@@ -8,6 +8,7 @@ import {
   type PublicGitRepository,
   type PublicRepositoryFetcher,
 } from "./public-repository.ts";
+import { isSafeSvg } from "./safe-svg.ts";
 import { isSafeRemoteUrl } from "./ssrf.ts";
 
 export const MAX_LISTING_ICON_BYTES = 512 * 1024;
@@ -170,17 +171,7 @@ function ascii(bytes: Uint8Array, start: number, end: number): string {
 }
 
 function safeSvg(bytes: Uint8Array): boolean {
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return false;
-  }
-  const normalized = text.replace(/^\uFEFF/u, "").trimStart();
-  if (!/^(?:<\?xml[^>]*>\s*)?<svg(?:\s|>)/iu.test(normalized)) return false;
-  return !/(?:<!doctype|<!entity|<script|<foreignObject|<iframe|<object|<embed|<audio|<video|<image|<style|<use|<feImage|\son[a-z]+\s*=|\s(?:href|xlink:href)\s*=|\sstyle\s*=)/iu.test(
-    normalized,
-  );
+  return isSafeSvg(bytes);
 }
 
 /** Return a canonical media type only when the declared type matches the bytes. */

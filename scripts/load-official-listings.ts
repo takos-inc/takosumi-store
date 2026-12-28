@@ -1416,7 +1416,7 @@ if (import.meta.main) {
       .filter((f) => !preserve.has(f))
       .map((f) =>
         f === "status"
-          ? `status=CASE WHEN listings.status IN ('hidden', 'hidden_in_development') THEN listings.status ELSE excluded.status END`
+          ? `status=CASE WHEN listings.status IN ('hidden', 'hidden_in_development', 'moderated_hidden', 'moderated_hidden_in_development') THEN listings.status ELSE excluded.status END`
           : `${sqlColOf(f)}=excluded.${sqlColOf(f)}`,
       );
     out.push(

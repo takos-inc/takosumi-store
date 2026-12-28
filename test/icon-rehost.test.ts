@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { R2Bucket } from "@cloudflare/workers-types";
 import {
   repositoryRelativeIconPath,
@@ -354,5 +356,75 @@ describe("listing icon validation", () => {
       ),
     ).toBe("image/svg+xml");
     expect(validateListingIconBytes("image/jpeg", png)).toBeUndefined();
+  });
+
+  test("rejects namespace-prefixed, rebound-namespace, PI, link, external-url, and malformed SVG payloads while accepting static SVG icons", () => {
+    const maliciousSvgs = [
+      // Namespace-prefixed active SVG / XHTML elements
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"><s:script>alert(1)</s:script></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"><s:foreignObject><div xmlns="http://www.w3.org/1999/xhtml">phish</div></s:foreignObject></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink"><a x:href="https://evil.example"><rect width="64" height="64"/></a></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml"><h:meta http-equiv="refresh" content="0;url=https://evil.example"/></svg>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:path d="M0 0"/></s:svg>',
+      // Default-namespace XHTML rebinding on child or wrong/missing root namespace
+      '<svg xmlns="http://www.w3.org/2000/svg"><meta xmlns="http://www.w3.org/1999/xhtml" http-equiv="refresh" content="0;url=https://evil.example"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><g xmlns="http://www.w3.org/1999/xhtml"/></svg>',
+      '<svg xmlns="http://www.w3.org/1999/xhtml"><rect width="10" height="10"/></svg>',
+      '<svg viewBox="0 0 64 64"><rect width="64" height="64"/></svg>',
+      // Processing instructions, DOCTYPE, ENTITY, CDATA
+      '<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+      '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><![CDATA[<script>alert(1)</script>]]></svg>',
+      // Hyperlinks, SMIL animation, style, event handlers, external url() and entity-encoded url()
+      '<svg xmlns="http://www.w3.org/2000/svg"><a href="https://evil.example"><rect width="64" height="64"/></a></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="fill" to="red"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="x" from="0" to="10"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" onload="alert(1)"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" style="fill:url(https://evil.example/t)"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" fill="url(https://evil.example/p.svg#g)"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" fill="&#117;rl(https://evil.example/p.svg#g)"/></svg>',
+      // Malformed / trailing / unbalanced XML
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64"/></svg><script>alert(1)</script>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><g><rect width="64" height="64"/></svg>',
+    ];
+
+    for (const payload of maliciousSvgs) {
+      expect(
+        validateListingIconBytes("image/svg+xml", encoder.encode(payload)),
+      ).toBeUndefined();
+    }
+
+    // Positive controls: XML declaration, comments, gradients with local url(#id), title/desc, and checked-in icons.
+    const validSvg = `<?xml version="1.0" encoding="UTF-8"?>
+<!-- Static icon -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Sample">
+  <title>Sample &amp; Icon</title>
+  <desc>Clean geometric vector</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0ea5e9" />
+      <stop offset="1" stop-color="#2563eb" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)" />
+  <circle cx="32" cy="32" r="14" fill="#ffffff" opacity="0.9" />
+</svg>`;
+    expect(
+      validateListingIconBytes("image/svg+xml", encoder.encode(validSvg)),
+    ).toBe("image/svg+xml");
+
+    const repoRoot = resolve(import.meta.dir, "..");
+    for (const iconPath of [
+      "examples/edge-starter/icon.svg",
+      "web/public/brand/computer.svg",
+      "web/public/brand/office.svg",
+      "web/public/brand/takos.svg",
+      "web/public/brand/yurucommu.svg",
+    ]) {
+      const bytes = new Uint8Array(readFileSync(resolve(repoRoot, iconPath)));
+      expect(validateListingIconBytes("image/svg+xml", bytes)).toBe(
+        "image/svg+xml",
+      );
+    }
   });
 });
