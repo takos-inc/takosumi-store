@@ -7,7 +7,18 @@ export function parseRealizedConfig(source: string): {
   databaseId: string;
   migrationsTable: string;
   routeHostnames: string[];
+  serviceBindings: { binding: string; service: string; entrypoint: string }[];
 };
+
+export function assertSharedStagingGrantBinding(realized: {
+  workerName: string;
+  configOrigin: string;
+  serviceBindings?: readonly {
+    binding: string;
+    service: string;
+    entrypoint: string;
+  }[];
+}): void;
 
 export function sha256(value: string): string;
 export function assetTreeDigest(root: string): string;

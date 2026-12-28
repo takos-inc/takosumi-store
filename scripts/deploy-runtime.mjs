@@ -77,6 +77,18 @@ export function parseRealizedConfig(source) {
     throw new Error("realized wrangler config must declare the DB database_id");
   }
   const routes = Array.isArray(config.routes) ? config.routes : [];
+  const serviceBindings = Array.isArray(config.services)
+    ? config.services
+        .filter((entry) => entry && typeof entry === "object")
+        .map((entry) => ({
+          binding:
+            typeof entry.binding === "string" ? entry.binding.trim() : "",
+          service:
+            typeof entry.service === "string" ? entry.service.trim() : "",
+          entrypoint:
+            typeof entry.entrypoint === "string" ? entry.entrypoint.trim() : "",
+        }))
+    : [];
   const routeHostnames = routes.flatMap((route) => {
     const pattern =
       route && typeof route === "object" && typeof route.pattern === "string"
@@ -103,7 +115,36 @@ export function parseRealizedConfig(source) {
         ? db.migrations_table.trim()
         : "d1_migrations",
     routeHostnames,
+    serviceBindings,
   };
+}
+
+/** Require the Accounts grant checker only for the one shared Store staging target. */
+export function assertSharedStagingGrantBinding(realized) {
+  const sharedStagingSignal =
+    realized.workerName === "takosumi-store-staging" ||
+    realized.configOrigin === "https://store-staging.takosumi.com";
+  if (!sharedStagingSignal) return;
+  if (
+    realized.workerName !== "takosumi-store-staging" ||
+    realized.configOrigin !== "https://store-staging.takosumi.com"
+  ) {
+    throw new Error(
+      "shared Store staging requires the exact Worker and origin identity",
+    );
+  }
+  const grants = realized.serviceBindings?.filter(
+    (entry) => entry.binding === "FEDERATED_GRANT_STATUS",
+  );
+  if (
+    grants?.length !== 1 ||
+    grants[0].service !== "takosumi-auth-staging" ||
+    grants[0].entrypoint !== "AccountsFederatedGrantStatus"
+  ) {
+    throw new Error(
+      "shared Store staging requires FEDERATED_GRANT_STATUS -> takosumi-auth-staging/AccountsFederatedGrantStatus",
+    );
+  }
 }
 
 export function sha256(value) {

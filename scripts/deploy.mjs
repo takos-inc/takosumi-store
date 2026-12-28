@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 import {
+  assertSharedStagingGrantBinding,
   assertPrivateStateDirectory,
   assetTreeDigest,
   canonicalCollisionAuditSql,
@@ -98,7 +99,7 @@ const CONTRACT = {
       requiresEnv: [CONFIG_ENV, "TAKOSUMI_STORE_PUBLIC_ORIGIN"],
       triggers: [],
       obligations: {
-        provenance: `routine staging/rehearsal code lane (ADR 0017): refuses official production origin, Worker name, and D1 database name, reads target identity from ${CONFIG_ENV}, verifies required runtime tables and v2 indexes exist read-only, runs ${OWNER_GATE} once, and replays one dry-run executable index.js with --no-bundle`,
+        provenance: `routine staging/rehearsal code lane (ADR 0017): refuses official production origin, Worker name, and D1 database name, reads target identity from ${CONFIG_ENV}, requires the exact Accounts grant status service binding for the shared Store staging target, verifies required runtime tables and v2 indexes exist read-only, runs ${OWNER_GATE} once, and replays one dry-run executable index.js with --no-bundle`,
         "post-conditions":
           "reads /healthz, /tcs/v2/server-info (requiring spec 2.0, sort.recommended capability, and matching server.baseUrl), and /tcs/v2/listings?sort=recommended&limit=1 at the staging origin",
         reversal:
@@ -963,6 +964,11 @@ async function migrateSchema() {
 async function deployStagingCode() {
   const configPath = configPathFromEnv();
   const realized = validateConfig(configPath);
+  try {
+    assertSharedStagingGrantBinding(realized);
+  } catch (error) {
+    die(error.message);
+  }
   if (
     PRODUCTION_REFUSED_ORIGINS.has(realized.origin) ||
     PRODUCTION_REFUSED_WORKERS.has(realized.workerName) ||

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
+  assertSharedStagingGrantBinding,
   canonicalCollisionAuditSql,
   migrationManifest,
   migrationConfigSource,
@@ -90,6 +91,57 @@ pattern = "staging-a.takosumi.example.net"
       source.indexOf("function assertReviewIdentity"),
     );
     expect(workerImplementation).not.toContain("store.takosumi.com");
+  });
+
+  test("requires the exact grant status service only for shared Store staging", () => {
+    const stagingBase = [
+      'name = "takosumi-store-staging"',
+      "[vars]",
+      'APP_URL = "https://store-staging.takosumi.com"',
+      "[[d1_databases]]",
+      'binding = "DB"',
+      'database_name = "takosumi-store-staging-db"',
+      'database_id = "stage-db"',
+      "[[routes]]",
+      'pattern = "store-staging.takosumi.com"',
+    ].join("\n");
+    expect(() =>
+      assertSharedStagingGrantBinding(parseRealizedConfig(stagingBase)),
+    ).toThrow("requires FEDERATED_GRANT_STATUS");
+
+    const ready = parseRealizedConfig(
+      [
+        stagingBase,
+        "[[services]]",
+        'binding = "FEDERATED_GRANT_STATUS"',
+        'service = "takosumi-auth-staging"',
+        'entrypoint = "AccountsFederatedGrantStatus"',
+      ].join("\n"),
+    );
+    expect(() => assertSharedStagingGrantBinding(ready)).not.toThrow();
+    expect(() =>
+      assertSharedStagingGrantBinding({
+        ...ready,
+        serviceBindings: [...ready.serviceBindings, ...ready.serviceBindings],
+      }),
+    ).toThrow("requires FEDERATED_GRANT_STATUS");
+
+    const isolated = parseRealizedConfig(
+      stagingBase
+        .replaceAll("takosumi-store-staging", "takosumi-store-preview")
+        .replaceAll(
+          "https://store-staging.takosumi.com",
+          "https://store-preview.takosumi.com",
+        )
+        .replaceAll("store-staging.takosumi.com", "store-preview.takosumi.com"),
+    );
+    expect(() => assertSharedStagingGrantBinding(isolated)).not.toThrow();
+    expect(() =>
+      assertSharedStagingGrantBinding({
+        ...ready,
+        workerName: "takosumi-store-preview",
+      }),
+    ).toThrow("exact Worker and origin identity");
   });
 
   test("network-gates official listing updates without adding the gate to staging deploys", () => {

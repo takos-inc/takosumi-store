@@ -36,6 +36,7 @@ import {
   requirePublisher,
   sessionSalt,
 } from "../lib/auth.ts";
+import { isPublisherAllowedForOrigin } from "../lib/staging-grant.ts";
 import {
   getPublisherById,
   setPublisherHandle,
@@ -169,6 +170,12 @@ export function createAccountRoutes(
         expectedNonce: nonce,
       });
     } catch {
+      return reject(401, "login failed");
+    }
+
+    if (
+      !(await isPublisherAllowedForOrigin(c.env, originOf(c), identity.sub))
+    ) {
       return reject(401, "login failed");
     }
 

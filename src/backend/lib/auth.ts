@@ -1,7 +1,8 @@
 import type { StoreDb } from "../db/client.ts";
 import { getPublisherById, type Publisher } from "../db/publishers-store.ts";
-import { isSecureRequest } from "./db-context.ts";
+import { isSecureRequest, originOf } from "./db-context.ts";
 import { lookupSessionPublisherId, parseSessionCookie } from "./session.ts";
+import { isPublisherAllowedForOrigin } from "./staging-grant.ts";
 import { jsonError, type TcsContext } from "./http.ts";
 
 /** Salt for session-token hashing (a dev fallback keeps local login working). */
@@ -24,7 +25,14 @@ export async function currentPublisher(
     now: new Date(),
   });
   if (!publisherId) return null;
-  return getPublisherById(db, publisherId);
+  const publisher = await getPublisherById(db, publisherId);
+  if (!publisher) return null;
+  if (
+    !(await isPublisherAllowedForOrigin(c.env, originOf(c), publisher.oidcSub))
+  ) {
+    return null;
+  }
+  return publisher;
 }
 
 export type RequireResult =

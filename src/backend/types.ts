@@ -25,6 +25,11 @@ export interface EnvVars {
   readonly TCS_MAX_LISTINGS_PER_SCOPE?: string;
 }
 
+/** Accounts' staging-only grant check, exposed over Worker RPC. */
+export interface FederatedGrantStatusBinding {
+  isStagingAccountAllowed(input: { subject: string }): Promise<boolean>;
+}
+
 /** Worker bindings + env. Used as the Hono `Bindings` type. */
 export interface Env extends EnvVars {
   readonly DB: D1Database;
@@ -32,6 +37,8 @@ export interface Env extends EnvVars {
   readonly KV: KVNamespace;
   /** Static-assets fetcher (the built SPA). Absent in unit tests. */
   readonly ASSETS?: Fetcher;
+  /** Present only on the shared staging Store Worker. */
+  readonly FEDERATED_GRANT_STATUS?: FederatedGrantStatusBinding;
 }
 
 /** Request-scoped Hono variables. */

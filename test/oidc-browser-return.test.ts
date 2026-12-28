@@ -36,6 +36,8 @@ async function fixture() {
   let exchanges = 0;
   let mode: TokenMode = "valid";
   let issuer = "";
+  let stagingGrant: (subject: string) => Promise<boolean> = async () => true;
+  const grantSubjects: string[] = [];
   const idp = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -107,6 +109,12 @@ async function fixture() {
         kv.delete(key);
       },
     },
+    FEDERATED_GRANT_STATUS: {
+      async isStagingAccountAllowed({ subject }: { subject: string }) {
+        grantSubjects.push(subject);
+        return stagingGrant(subject);
+      },
+    },
   } as unknown as Env;
   return {
     db,
@@ -121,6 +129,10 @@ async function fixture() {
     setMode(value: TokenMode) {
       mode = value;
     },
+    setStagingGrant(check: (subject: string) => Promise<boolean>) {
+      stagingGrant = check;
+    },
+    grantSubjects,
     async rows() {
       return {
         publishers: (await db.select().from(publishers)).length,
@@ -319,6 +331,56 @@ test("same browser completes verified PKCE/nonce login once and clears only its 
     expect((await h.callback(a)).status).toBe(400);
     expect(h.exchanges).toBe(1);
     expect(await h.rows()).toEqual({ publishers: 1, sessions: 1 });
+  } finally {
+    h.close();
+  }
+});
+
+test("shared staging denies a newly exchanged subject before creating a publisher session", async () => {
+  const h = await fixture();
+  try {
+    h.setStagingGrant(async () => false);
+    const attempt = await h.start("/", "https://store-staging.takosumi.com");
+    expect(attempt.response.status).toBe(302);
+    expect(h.grantSubjects).toEqual([]);
+    const response = await h.callback(attempt);
+    expect(response.status).toBe(401);
+    expect(await h.rows()).toEqual({ publishers: 0, sessions: 0 });
+    expect(h.grantSubjects).toEqual(["local-subject"]);
+  } finally {
+    h.close();
+  }
+});
+
+test("shared staging rechecks an existing publisher cookie against current grant status", async () => {
+  const h = await fixture();
+  try {
+    const origin = "https://store-staging.takosumi.com";
+    const attempt = await h.start("/", origin);
+    const response = await h.callback(attempt);
+    expect(response.status).toBe(302);
+    const sessionCookie = response.headers
+      .getSetCookie()
+      .find((value) => value.startsWith("__Host-tcs_session="))!
+      .split(";", 1)[0]!;
+    h.setStagingGrant(async () => false);
+    const me = await h.app.fetch(
+      new Request(`${origin}/account/me`, {
+        headers: { cookie: sessionCookie },
+      }),
+      h.env,
+    );
+    expect(me.status).toBe(401);
+    expect(h.grantSubjects).toEqual(["local-subject", "local-subject"]);
+    const logout = await h.app.fetch(
+      new Request(`${origin}/account/logout`, {
+        method: "POST",
+        headers: { cookie: sessionCookie },
+      }),
+      h.env,
+    );
+    expect(logout.status).toBe(200);
+    expect(await h.rows()).toEqual({ publishers: 1, sessions: 0 });
   } finally {
     h.close();
   }

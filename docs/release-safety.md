@@ -12,6 +12,20 @@ and verifies health, discovery and recommended listings. It refuses production.
 It does not migrate D1 or certify the migration history. Reconcile any ledger
 differences separately before a schema release.
 
+The shared `takosumi-store-staging` Worker must bind the Accounts staging grant
+RPC in its operator-owned Wrangler config:
+
+```toml
+[[services]]
+binding = "FEDERATED_GRANT_STATUS"
+service = "takosumi-auth-staging"
+entrypoint = "AccountsFederatedGrantStatus"
+```
+
+The staging deploy entrypoint refuses this exact shared target if the binding
+is absent or points to another service/entrypoint. It is not required for
+production, self-hosted Stores, or other isolated staging targets.
+
 ## Staging listing path upgrade
 
 The separate `takosumi-store-staging-paths` surface plans a staging-only path
