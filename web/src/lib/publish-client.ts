@@ -18,6 +18,7 @@ export interface PublishBody {
 /** A publisher's own listing as returned by GET /publish/v2/listings. */
 export type OwnedListing = ListingV2 & {
   status: "visible" | "in_development" | "hidden";
+  moderated?: boolean;
 };
 
 /** Rebuild the publish body from a listing (for PATCH; setup lives in Git). */

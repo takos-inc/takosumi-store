@@ -80,7 +80,7 @@ const PublishSkeleton: Component = () => (
 );
 
 type HandleErrorState =
-  "" | "required" | "invalid" | "network" | { server: string };
+  "" | "required" | "invalid" | "reserved" | "network" | { server: string };
 
 export const PublishPage: Component = () => {
   const navigate = useNavigate();
@@ -99,6 +99,7 @@ export const PublishPage: Component = () => {
     if (!state) return "";
     if (state === "required") return t("handleRequired", locale());
     if (state === "invalid") return t("handleInvalid", locale());
+    if (state === "reserved") return t("handleReserved", locale());
     if (state === "network") return t("networkError", locale());
     return state.server;
   };
@@ -106,7 +107,7 @@ export const PublishPage: Component = () => {
     e.preventDefault();
     if (handleBusy()) return;
     const check = validateHandle(handleDraft());
-    if (check === "required" || check === "invalid") {
+    if (check === "required" || check === "invalid" || check === "reserved") {
       setHandleErrState(check);
       queueMicrotask(() => handleInputRef?.focus());
       return;

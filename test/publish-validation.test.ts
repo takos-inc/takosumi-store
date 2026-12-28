@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { RESERVED_PUBLISHER_HANDLES } from "../src/backend/db/publishers-store.ts";
 import {
+  RESERVED_HANDLES,
   repoNameFromGitUrl,
   validateGitUrl,
   validateHandle,
@@ -52,7 +54,7 @@ describe("publish-validation", () => {
     expect(validateSlug("a".repeat(49))).toBe("invalid");
   });
 
-  test("validateHandle mirrors the backend publisher handle grammar (2–32 chars, letters/digits/-/_)", () => {
+  test("validateHandle mirrors the backend publisher handle grammar (2–32 chars, letters/digits/-/_) and reserved handles", () => {
     expect(validateHandle("")).toBe("required");
     expect(validateHandle("a")).toBe("invalid");
     expect(validateHandle("-bad")).toBe("invalid");
@@ -61,6 +63,13 @@ describe("publish-validation", () => {
     expect(validateHandle("ab")).toBe(null);
     expect(validateHandle("bad handle!")).toBe("invalid");
     expect(validateHandle("a".repeat(33))).toBe("invalid");
+    expect([...RESERVED_HANDLES].sort()).toEqual(
+      [...RESERVED_PUBLISHER_HANDLES].sort(),
+    );
+    for (const reserved of RESERVED_HANDLES) {
+      expect(validateHandle(reserved)).toBe("reserved");
+      expect(validateHandle(reserved.toUpperCase())).toBe("reserved");
+    }
   });
 
   test("repoNameFromGitUrl extracts repository segment cleanly", () => {

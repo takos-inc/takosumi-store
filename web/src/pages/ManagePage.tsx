@@ -348,62 +348,71 @@ export const ManagePage: Component = () => {
                                             l().status !== "visible",
                                         }}
                                       >
-                                        {l().status === "visible"
-                                          ? t("statusVisible", locale())
-                                          : l().status === "in_development"
-                                            ? t("inDevelopment", locale())
-                                            : t("statusHidden", locale())}
+                                        {l().moderated
+                                          ? t("statusModerated", locale())
+                                          : l().status === "visible"
+                                            ? t("statusVisible", locale())
+                                            : l().status === "in_development"
+                                              ? t("inDevelopment", locale())
+                                              : t("statusHidden", locale())}
                                       </span>
                                     </div>
                                     <div class="manage-item-meta mono muted">
                                       {l().scope}/{l().slug}
                                     </div>
+                                    <Show when={l().moderated}>
+                                      <p class="field-hint">
+                                        {t("moderatedLockedHint", locale())}
+                                      </p>
+                                    </Show>
                                     <Show when={errId() === id}>
                                       <div class="field-error" role="alert">
                                         {t("actionFailed", locale())}
                                       </div>
                                     </Show>
                                   </div>
-                                  <div class="manage-item-actions">
-                                    <A
-                                      href={`/publish?edit=${encodeURIComponent(l().id)}`}
-                                      class="btn btn-secondary btn-sm"
-                                      aria-label={`${t("edit", locale())}: ${displayName()}`}
-                                    >
-                                      {t("edit", locale())}
-                                    </A>
-                                    <button
-                                      type="button"
-                                      class="btn btn-ghost btn-sm"
-                                      disabled={isBusy(id)}
-                                      aria-label={`${refreshLabel()}: ${displayName()}`}
-                                      onClick={() => void refresh(l())}
-                                    >
-                                      {refreshLabel()}
-                                    </button>
-                                    <Show
-                                      when={l().status !== "in_development"}
-                                    >
+                                  <Show when={!l().moderated}>
+                                    <div class="manage-item-actions">
+                                      <A
+                                        href={`/publish?edit=${encodeURIComponent(l().id)}`}
+                                        class="btn btn-secondary btn-sm"
+                                        aria-label={`${t("edit", locale())}: ${displayName()}`}
+                                      >
+                                        {t("edit", locale())}
+                                      </A>
                                       <button
                                         type="button"
                                         class="btn btn-ghost btn-sm"
                                         disabled={isBusy(id)}
-                                        aria-label={`${toggleLabel()}: ${displayName()}`}
-                                        onClick={() => void toggle(l())}
+                                        aria-label={`${refreshLabel()}: ${displayName()}`}
+                                        onClick={() => void refresh(l())}
                                       >
-                                        {toggleLabel()}
+                                        {refreshLabel()}
                                       </button>
-                                    </Show>
-                                    <button
-                                      type="button"
-                                      class="btn btn-ghost btn-sm btn-danger"
-                                      disabled={isBusy(id)}
-                                      aria-label={`${deleteLabel()}: ${displayName()}`}
-                                      onClick={() => setPendingDelete(l())}
-                                    >
-                                      {deleteLabel()}
-                                    </button>
-                                  </div>
+                                      <Show
+                                        when={l().status !== "in_development"}
+                                      >
+                                        <button
+                                          type="button"
+                                          class="btn btn-ghost btn-sm"
+                                          disabled={isBusy(id)}
+                                          aria-label={`${toggleLabel()}: ${displayName()}`}
+                                          onClick={() => void toggle(l())}
+                                        >
+                                          {toggleLabel()}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          class="btn btn-ghost btn-sm btn-danger"
+                                          disabled={isBusy(id)}
+                                          aria-label={`${deleteLabel()}: ${displayName()}`}
+                                          onClick={() => setPendingDelete(l())}
+                                        >
+                                          {deleteLabel()}
+                                        </button>
+                                      </Show>
+                                    </div>
+                                  </Show>
                                 </li>
                               );
                             }}

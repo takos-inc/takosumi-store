@@ -7,7 +7,7 @@ import type { StoreDb } from "../src/backend/db/client.ts";
 import type { Env } from "../src/backend/types.ts";
 import { createPublishRoutes } from "../src/backend/routes/publish.ts";
 import { createReadRoutes } from "../src/backend/routes/spec-read.ts";
-import { listings } from "../src/backend/db/schema.ts";
+import { listings, publishers } from "../src/backend/db/schema.ts";
 
 function body(over: Record<string, unknown> = {}) {
   return {
@@ -560,5 +560,124 @@ describe("publish routes", () => {
       `/tcs/v1/listings/${created.listing.id}/readme`,
     );
     expect(res.status).toBe(404);
+  });
+
+  test("listing quota is enforced by immutable publisher_id even if historical rows exist under a prior handle", async () => {
+    const alice = await login(db, { handle: "alice-old" });
+    const env = { TCS_MAX_LISTINGS_PER_SCOPE: "1" };
+
+    expect(
+      (
+        await jreq(pub, "/publish/v2/listings", {
+          cookie: alice.cookie,
+          body: bodyV2(),
+          env,
+        })
+      ).status,
+    ).toBe(201);
+
+    // Simulate a publisher who rotated handles prior to handle immutability.
+    await db
+      .update(publishers)
+      .set({ handle: "alice-new" })
+      .where(eq(publishers.id, alice.publisherId));
+
+    // Both v2 and v1 publish routes still enforce the per-publisher quota across scopes.
+    const overV2 = await jreq(pub, "/publish/v2/listings", {
+      cookie: alice.cookie,
+      body: bodyV2({
+        source: { git: "https://github.com/o/second-v2.git" },
+        suggestedName: "second-v2",
+      }),
+      env,
+    });
+    expect(overV2.status).toBe(429);
+    expect((await overV2.json()).error.code).toBe("resource_exhausted");
+
+    const overV1 = await jreq(pub, "/publish/listings", {
+      cookie: alice.cookie,
+      body: body({
+        source: { git: "https://github.com/o/second-v1.git", path: "" },
+        suggestedName: "second-v1",
+      }),
+      env,
+    });
+    expect(overV1.status).toBe(429);
+    expect((await overV1.json()).error.code).toBe("resource_exhausted");
+
+    // Positive control: a distinct publisher still gets their own quota.
+    const bob = await login(db, { handle: "bob" });
+    expect(
+      (
+        await jreq(pub, "/publish/v2/listings", {
+          cookie: bob.cookie,
+          body: bodyV2({
+            source: { git: "https://github.com/o/bob-app.git" },
+            suggestedName: "bob-app",
+          }),
+          env,
+        })
+      ).status,
+    ).toBe(201);
+  });
+
+  test("publish routes refuse reserved handles and foreign-owned scopes as defense in depth", async () => {
+    const squatter = await login(db, { handle: "squatter-temp" });
+    await db
+      .update(publishers)
+      .set({ handle: "tako" })
+      .where(eq(publishers.id, squatter.publisherId));
+
+    for (const [path, payload] of [
+      ["/publish/v2/listings", bodyV2()],
+      ["/publish/listings", body()],
+    ] as const) {
+      const res = await jreq(pub, path, {
+        cookie: squatter.cookie,
+        body: payload,
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).error.code).toBe("permission_denied");
+    }
+
+    // Also block publishing into a non-reserved scope that already has rows owned by another publisher.
+    const victim = await login(db, { handle: "victim-scope" });
+    expect(
+      (
+        await jreq(pub, "/publish/v2/listings", {
+          cookie: victim.cookie,
+          body: bodyV2({
+            source: { git: "https://github.com/victim/app.git" },
+            suggestedName: "victim-app",
+          }),
+        })
+      ).status,
+    ).toBe(201);
+    await db
+      .update(publishers)
+      .set({ handle: "victim-moved" })
+      .where(eq(publishers.id, victim.publisherId));
+    await db
+      .update(publishers)
+      .set({ handle: "victim-scope" })
+      .where(eq(publishers.id, squatter.publisherId));
+
+    const spoofedV2 = await jreq(pub, "/publish/v2/listings", {
+      cookie: squatter.cookie,
+      body: bodyV2({
+        source: { git: "https://github.com/attacker/spoof.git" },
+        suggestedName: "spoof",
+      }),
+    });
+    expect(spoofedV2.status).toBe(409);
+
+    const spoofedV1 = await jreq(pub, "/publish/listings", {
+      cookie: squatter.cookie,
+      body: body({
+        source: { git: "https://github.com/attacker/spoof-v1.git", path: "" },
+        suggestedName: "spoof-v1",
+      }),
+    });
+    expect(spoofedV1.status).toBe(409);
   });
 });

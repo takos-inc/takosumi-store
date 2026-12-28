@@ -246,6 +246,10 @@ const S = {
     ja: "ハンドルは半角英数字で始まり、2〜32文字（英数字・ハイフン・アンダースコア）で入力してください。",
     en: "Start with a letter or number and use 2–32 lowercase letters, numbers, hyphens, or underscores.",
   },
+  handleReserved: {
+    ja: "このハンドルは予約されているため使用できません。",
+    en: "That handle is reserved and cannot be used.",
+  },
   handleHint: {
     ja: "公開 URL のスコープ（handle/slug）になります。半角英数字・ハイフン・アンダースコア（2〜32文字）。",
     en: "Becomes your public scope in URLs (handle/slug). 2–32 letters, numbers, hyphens, or underscores.",
@@ -313,6 +317,14 @@ const S = {
   },
   statusVisible: { ja: "公開中", en: "Public" },
   statusHidden: { ja: "非公開", en: "Unlisted" },
+  statusModerated: {
+    ja: "モデレーションにより非公開",
+    en: "Hidden by moderation",
+  },
+  moderatedLockedHint: {
+    ja: "モデレーションにより非公開のため、編集・再公開・削除はできません。",
+    en: "Hidden by a moderator. Editing, republishing, and deleting are disabled.",
+  },
   version: { ja: "バージョン", en: "Version" },
   readme: { ja: "README", en: "README" },
   readmeFrom: { ja: "リポジトリの README", en: "From the repository README" },

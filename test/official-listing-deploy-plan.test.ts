@@ -120,6 +120,25 @@ describe("official listing deploy plan", () => {
     expect(sql).not.toContain("publisher_handle=");
   });
 
+  test("preserves moderator-hidden statuses across official catalog sync and rollback", () => {
+    for (const status of [
+      "moderated_hidden",
+      "moderated_hidden_in_development",
+    ] as const) {
+      const moderatedBefore = { ...before, status };
+      const mutation = casMutationSql({
+        desired: [listing],
+        before: [moderatedBefore],
+      });
+      expect(mutation).not.toContain("status=");
+      const rollback = rollbackSql({
+        desired: [listing],
+        before: [moderatedBefore],
+      });
+      expect(rollback).not.toContain("status=");
+    }
+  });
+
   test("transitions non-hidden rows between visible and in_development under CAS and exact rollback", () => {
     const visibleBefore = { ...before, status: "visible" };
     const inDevDesired = {
