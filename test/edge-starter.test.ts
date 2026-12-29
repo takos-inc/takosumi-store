@@ -232,6 +232,13 @@ describe("Store Web UI launch UX copy", () => {
       "listingNotFoundTitle",
       "emptyCatalogTitle",
       "openInTakosumi",
+      "openInStaging",
+      "openInTakos",
+      "openDefaultTakosumi",
+      "installTarget",
+      "installHint",
+      "customOriginHint",
+      "onceHint",
       "whereInstall",
       "inDevelopment",
       "inDevelopmentHint",
@@ -245,8 +252,19 @@ describe("Store Web UI launch UX copy", () => {
     expect(effectiveTakosOrigin("https://self-hosted.example.com")).toBe(
       "https://self-hosted.example.com",
     );
-    expect(t("openInTakosumi", "ja")).toContain("app.takosumi.com");
-    expect(t("openInTakosumi", "en")).toContain("app.takosumi.com");
+    expect(t("openInTakosumi", "ja")).toBe("Takosumi で確認");
+    expect(t("openInTakosumi", "en")).toBe("Open Takosumi");
+    expect(t("openInStaging", "ja")).toContain("ステージング");
+    expect(t("openInStaging", "en")).toContain("staging");
+    expect(t("openInTakos", "ja")).toBe("保存先で確認");
+    expect(t("openDefaultTakosumi", "ja")).toContain("標準の Takosumi");
+    expect(t("installTarget", "ja")).toBe("移動先");
+    expect(t("installHint", "ja")).toContain("実行内容を確認");
+    expect(t("customOriginHint", "en")).toContain(
+      "trust that Takosumi destination",
+    );
+    expect(t("onceHint", "ja")).toContain("接続先を確認してください");
+    expect(t("onceHint", "en")).toContain("trust the destination");
   });
 
   test("the official staging Store opens staging while saved destinations stay explicit", () => {

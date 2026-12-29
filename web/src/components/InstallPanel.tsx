@@ -245,57 +245,11 @@ export const InstallPanel: Component<{
                 </p>
               </Show>
               <p id="takos-origin-hint" class="install-hint">
-                {t("installHint", props.locale)}
+                {t("customOriginHint", props.locale)}
               </p>
             </form>
           }
         >
-          <div class="install-actions">
-            <a
-              ref={openLinkRef}
-              class="btn btn-primary btn-lg"
-              aria-disabled={props.refreshing || undefined}
-              href={installUrl()}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              {isCustomOrigin()
-                ? t("openInTakos", props.locale).replace(
-                    "{host}",
-                    new URL(targetOrigin()).host,
-                  )
-                : defaultLabel()}{" "}
-              ↗
-            </a>
-            <Show when={isCustomOrigin() && !props.refreshing}>
-              <a
-                class="btn btn-secondary"
-                href={buildInstallUrl(
-                  defaultOrigin,
-                  props.listing,
-                  new URL(window.location.href),
-                )}
-                target="_blank"
-                rel="noreferrer noopener"
-              >
-                {defaultLabel()} ↗
-              </a>
-            </Show>
-            <button
-              type="button"
-              class="btn btn-secondary"
-              disabled={props.refreshing}
-              onClick={copy}
-              aria-describedby="install-target-origin"
-            >
-              {copyStatus() === "copied"
-                ? t("copied", props.locale)
-                : t(
-                    isCustomOrigin() ? "copySavedLink" : "copyLink",
-                    props.locale,
-                  )}
-            </button>
-          </div>
           <div class="install-target-row">
             <span class="install-target-label">
               {t(
@@ -324,6 +278,66 @@ export const InstallPanel: Component<{
               {t("change", props.locale)}
             </button>
           </div>
+          <div class="install-actions">
+            <a
+              ref={openLinkRef}
+              class="btn btn-primary btn-lg"
+              aria-disabled={props.refreshing || undefined}
+              aria-describedby="install-target-origin install-handoff-hint"
+              href={installUrl()}
+              target="_blank"
+              rel="noreferrer noopener"
+            >
+              <span class="install-action-text">
+                {isCustomOrigin()
+                  ? t("openInTakos", props.locale)
+                  : defaultLabel()}
+                {"\u00a0"}
+                <span class="install-action-mark" aria-hidden="true">
+                  ↗
+                </span>
+              </span>
+            </a>
+            <Show when={isCustomOrigin() && !props.refreshing}>
+              <a
+                class="btn btn-secondary"
+                href={buildInstallUrl(
+                  defaultOrigin,
+                  props.listing,
+                  new URL(window.location.href),
+                )}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                <span class="install-action-text">
+                  <span class="install-other-destination">
+                    <span>{t("openDefaultTakosumi", props.locale)}</span>
+                    <span class="install-other-origin">
+                      {new URL(defaultOrigin).host}
+                    </span>
+                  </span>
+                  {"\u00a0"}
+                  <span class="install-action-mark" aria-hidden="true">
+                    ↗
+                  </span>
+                </span>
+              </a>
+            </Show>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              disabled={props.refreshing}
+              onClick={copy}
+              aria-describedby="install-target-origin"
+            >
+              {copyStatus() === "copied"
+                ? t("copied", props.locale)
+                : t(
+                    isCustomOrigin() ? "copySavedLink" : "copyLink",
+                    props.locale,
+                  )}
+            </button>
+          </div>
           <Show when={copyStatus() === "failed"}>
             <p class="field-error install-error" role="alert">
               {t("copyFailed", props.locale)}
@@ -332,7 +346,7 @@ export const InstallPanel: Component<{
           <span class="sr-only" aria-live="polite">
             {copyStatus() === "copied" ? t("copied", props.locale) : ""}
           </span>
-          <p class="install-hint">
+          <p id="install-handoff-hint" class="install-hint">
             {isCustomOrigin()
               ? t("onceHint", props.locale)
               : t("installHint", props.locale)}

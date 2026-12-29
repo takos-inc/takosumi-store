@@ -74,8 +74,12 @@ const S = {
   // install
   install: { ja: "追加", en: "Add" },
   openInTakos: {
-    ja: "{host} で導入条件を確認",
-    en: "Check compatibility at {host}",
+    ja: "保存先で確認",
+    en: "Open saved destination",
+  },
+  openDefaultTakosumi: {
+    ja: "標準の Takosumi",
+    en: "Standard Takosumi",
   },
   savedTarget: { ja: "保存済みの導入先", en: "Saved destination" },
   copySavedLink: {
@@ -83,33 +87,34 @@ const S = {
     en: "Copy saved destination link",
   },
   onceHint: {
-    ja: "どちらを開いても保存先は変わりません。アプリの追加は移動先で確認できます。",
-    en: "Opening either dashboard keeps your saved destination. Review the app before adding it there.",
+    ja: "保存した URL を開きます。接続先を確認してください。標準の Takosumi を開いても保存先は変わりません。",
+    en: "Opens the saved URL. Check that you trust the destination. Opening standard Takosumi does not change it.",
   },
-  openInTakosumi: {
-    ja: "Takosumi（app.takosumi.com）で導入条件を確認",
-    en: "Check compatibility in Takosumi (app.takosumi.com)",
-  },
+  openInTakosumi: { ja: "Takosumi で確認", en: "Open Takosumi" },
   openInStaging: {
-    ja: "Takosumi ステージングで導入条件を確認",
-    en: "Check compatibility in Takosumi staging",
+    ja: "Takosumi ステージングで確認",
+    en: "Open Takosumi staging",
   },
   edgeModuleHint: {
-    ja: "掲載中の設定は Takoform Edge 用です。対応する接続がない場合は、Takosumi で接続を追加するか、リポジトリ内の別の設定を確認してください。",
-    en: "The listed configuration targets Takoform Edge. If you have no compatible connection, add one in Takosumi or check the repository for another configuration.",
+    ja: "この設定には Takoform Edge 対応の接続が必要です。Takosumi で追加できます。",
+    en: "This configuration needs a Takoform Edge connection. You can add one in Takosumi.",
   },
   compatibilityHint: {
     ja: "このストアでは接続先の対応状況は未確認です。Takosumi でアプリのバージョンと利用できる接続を確認してください。",
     en: "This store has not verified your environment. Check the app version and available connections in Takosumi.",
   },
   installHint: {
-    ja: "Git URL を追加画面へ渡します。設定と実行は Takosumi 側で確認します。",
-    en: "Passes the Git URL to the add flow. Takosumi handles configuration and execution confirmation.",
+    ja: "移動先で設定と実行内容を確認できます。",
+    en: "Review the settings and planned changes in Takosumi before installing.",
   },
-  installTarget: { ja: "インストール先", en: "Target" },
+  installTarget: { ja: "移動先", en: "Opens in" },
   whereInstall: {
     ja: "セルフホスト Takosumi の URL（任意）",
     en: "Custom self-hosted Takosumi URL (optional)",
+  },
+  customOriginHint: {
+    ja: "入力した URL を開きます。信頼できる Takosumi の接続先か確認してください。",
+    en: "This opens the URL you enter. Make sure you trust that Takosumi destination.",
   },
   useDefaultTakosumi: {
     ja: "標準の Takosumi に戻す",
