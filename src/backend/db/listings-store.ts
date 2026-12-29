@@ -546,6 +546,24 @@ export async function hasVisibleListingById(
   return rows.length > 0;
 }
 
+/** Public report targets include opt-in development listings, but never hidden rows. */
+export async function hasPublicReportableListingById(
+  db: StoreDb,
+  id: string,
+): Promise<boolean> {
+  const rows = await db
+    .select({ id: listings.id })
+    .from(listings)
+    .where(
+      and(
+        eq(listings.id, id),
+        inArray(listings.status, ["visible", "in_development"]),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
 /** v2 detail lookup; the migration's unique Git index prevents ambiguity. */
 export async function getListingByIdV2(
   db: StoreDb,

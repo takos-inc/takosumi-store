@@ -10,6 +10,7 @@ import {
 import type { StoreDb } from "../db/client.ts";
 import {
   getListingRow,
+  hasPublicReportableListingById,
   moderateHideListing,
   restoreHiddenListing,
   setListingBadges,
@@ -151,9 +152,6 @@ export function createModerationRoutes(
     if (reason.length > MAX_REPORT_REASON_CHARS) {
       return jsonError(c, 400, "invalid_argument", "reason is too long");
     }
-    if (!(await getListingRow(db, listingId))) {
-      return jsonError(c, 404, "not_found", "no such listing");
-    }
     const reporter = await currentPublisher(c, db);
     const keys = await reportKeys(c, reporter?.oidcSub, reason);
     if (!keys) {
@@ -163,11 +161,6 @@ export function createModerationRoutes(
         "failed_precondition",
         "moderation reporting is not configured",
       );
-    }
-    if (
-      await hasOpenDuplicate(db, listingId, keys.reporterKey, keys.reasonDigest)
-    ) {
-      return c.json({ ok: true, deduplicated: true });
     }
     if (
       !(await reserveReportRateLimit(
@@ -183,6 +176,17 @@ export function createModerationRoutes(
         "resource_exhausted",
         "report rate limit reached",
       );
+    }
+    // Uniformly hide absent, owner-hidden, and moderator-hidden targets from
+    // unauthenticated and authenticated reporters. Check only after the abuse
+    // budget is reserved so arbitrary IDs cannot trigger unbounded reads.
+    if (!(await hasPublicReportableListingById(db, listingId))) {
+      return jsonError(c, 404, "not_found", "no such listing");
+    }
+    if (
+      await hasOpenDuplicate(db, listingId, keys.reporterKey, keys.reasonDigest)
+    ) {
+      return c.json({ ok: true, deduplicated: true });
     }
     const outcome = await createReport(db, {
       id: `rpt-${crypto.randomUUID()}`,

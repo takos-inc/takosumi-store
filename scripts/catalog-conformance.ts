@@ -40,7 +40,7 @@ import {
 } from "node:fs";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import ts from "typescript";
 import type { ListingsPageV2 } from "../spec/v2/api.ts";
 
@@ -218,6 +218,10 @@ const HARDENED_GIT_FLAGS = [
   "core.fsmonitor=false",
   "-c",
   "core.symlinks=false",
+  "-c",
+  "http.followRedirects=false",
+  "-c",
+  "credential.helper=",
 ] as const;
 
 export interface CatalogListingTarget {
@@ -339,9 +343,28 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function hardenedGitEnv(): NodeJS.ProcessEnv {
+function hardenedGitEnv(homeDir: string): NodeJS.ProcessEnv {
+  // Git and libcurl must not read the operator's config, helpers, .netrc, or
+  // injected Git command-line config while inspecting an untrusted listing.
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) =>
+        !key.startsWith("GIT_") &&
+        key !== "HOME" &&
+        key !== "XDG_CONFIG_HOME" &&
+        key !== "SSH_ASKPASS" &&
+        key !== "NETRC",
+    ),
+  );
   return {
-    ...process.env,
+    ...inherited,
+    HOME: homeDir,
+    XDG_CONFIG_HOME: homeDir,
+    // A temporary directory may itself be under a repository. Do not walk up
+    // into its local config when resolving refs or initializing the checkout.
+    GIT_CEILING_DIRECTORIES: dirname(homeDir),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_ALLOW_PROTOCOL: "https",
     GIT_TERMINAL_PROMPT: "0",
   };
@@ -890,31 +913,38 @@ export async function defaultResolveGitRefs(
   if (urlError) {
     throw new Error(urlError);
   }
-  const result = spawnSync(
-    "git",
-    [
-      ...HARDENED_GIT_FLAGS,
-      "ls-remote",
-      "--",
-      gitUrl,
-      "HEAD",
-      "refs/heads/*",
-      "refs/tags/*",
-    ],
-    {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
-      env: hardenedGitEnv(),
-    },
-  );
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(
-      `git ls-remote failed for ${gitUrl}: ${(result.stderr ?? "").trim() || `exit ${result.status}`}`,
+  const homeDir = mkdtempSync(join(tmpdir(), "takosumi-conformance-git-home-"));
+  chmodSync(homeDir, 0o700);
+  try {
+    const result = spawnSync(
+      "git",
+      [
+        ...HARDENED_GIT_FLAGS,
+        "ls-remote",
+        "--",
+        gitUrl,
+        "HEAD",
+        "refs/heads/*",
+        "refs/tags/*",
+      ],
+      {
+        cwd: homeDir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 30_000,
+        env: hardenedGitEnv(homeDir),
+      },
     );
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      throw new Error(
+        `git ls-remote failed for ${gitUrl}: ${(result.stderr ?? "").trim() || `exit ${result.status}`}`,
+      );
+    }
+    return parseLsRemoteOutput(result.stdout ?? "");
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
   }
-  return parseLsRemoteOutput(result.stdout ?? "");
 }
 
 export async function defaultCheckoutSource(
@@ -936,8 +966,11 @@ export async function defaultCheckoutSource(
 
   const repoDir = mkdtempSync(join(tmpdir(), "takosumi-conformance-"));
   chmodSync(repoDir, 0o700);
+  const homeDir = mkdtempSync(join(tmpdir(), "takosumi-conformance-git-home-"));
+  chmodSync(homeDir, 0o700);
   const cleanup = () => {
     rmSync(repoDir, { recursive: true, force: true });
+    rmSync(homeDir, { recursive: true, force: true });
   };
   try {
     const runGit = (args: readonly string[]) => {
@@ -946,7 +979,7 @@ export async function defaultCheckoutSource(
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         timeout: 60_000,
-        env: hardenedGitEnv(),
+        env: hardenedGitEnv(homeDir),
       });
       if (res.error) throw res.error;
       if (res.status !== 0) {

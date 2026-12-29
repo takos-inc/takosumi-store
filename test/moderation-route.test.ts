@@ -38,7 +38,7 @@ async function publishOne(cookie: string): Promise<string> {
 }
 
 const moderationEnv = {
-  SESSION_HASH_SALT: "test-moderation-salt",
+  SESSION_HASH_SALT: "tcs-dev-salt",
 };
 
 function envWithMods(...subs: string[]) {
@@ -135,7 +135,7 @@ describe("moderation routes", () => {
     expect((await res.json()).reports.length).toBe(1);
   });
 
-  test("deduplicates reports and rate-limits an anonymous reporter", async () => {
+  test("deduplicates reports and rate-limits all anonymous attempts", async () => {
     const alice = await login(db, { handle: "alice" });
     const ids: string[] = [];
     ids.push(await publishOne(alice.cookie));
@@ -163,7 +163,7 @@ describe("moderation routes", () => {
     expect(duplicate.status).toBe(200);
     expect(await duplicate.json()).toEqual({ ok: true, deduplicated: true });
 
-    for (let i = 1; i < 5; i += 1) {
+    for (let i = 1; i < 4; i += 1) {
       expect(
         (
           await jreq(mod, "/moderation/reports", {
@@ -174,11 +174,71 @@ describe("moderation routes", () => {
       ).toBe(200);
     }
     const limited = await jreq(mod, "/moderation/reports", {
-      body: { listingId: ids[5], reason: "one too many" },
+      body: { listingId: ids[4], reason: "one too many" },
       env: moderationEnv,
     });
     expect(limited.status).toBe(429);
     expect((await limited.json()).error.code).toBe("resource_exhausted");
+  });
+
+  test("public development listings remain reportable; hidden targets match absent targets", async () => {
+    const alice = await login(db, { handle: "alice" });
+    const id = await publishOne(alice.cookie);
+    await db
+      .update(listings)
+      .set({ status: "in_development" })
+      .where(eq(listings.id, id));
+    expect(
+      (
+        await jreq(mod, "/moderation/reports", {
+          body: { listingId: id, reason: "development report" },
+          cookie: alice.cookie,
+          env: moderationEnv,
+        })
+      ).status,
+    ).toBe(200);
+
+    const missing = await jreq(mod, "/moderation/reports", {
+      body: { listingId: "missing/listing", reason: "missing" },
+      env: moderationEnv,
+    });
+    expect(missing.status).toBe(404);
+    const missingBody = await missing.json();
+    for (const status of [
+      "hidden",
+      "hidden_in_development",
+      "moderated_hidden",
+      "moderated_hidden_in_development",
+    ]) {
+      await db.update(listings).set({ status }).where(eq(listings.id, id));
+      const response = await jreq(mod, "/moderation/reports", {
+        body: { listingId: id, reason: `hidden ${status}` },
+        env: moderationEnv,
+      });
+      expect(response.status).toBe(404);
+      const body = await response.json();
+      expect(body.error.code).toBe(missingBody.error.code);
+      expect(body.error.message).toBe(missingBody.error.message);
+    }
+
+    // The sixth anonymous attempt is rejected before any listing lookup, even
+    // for a valid public target. The earlier development report remains valid.
+    await db
+      .update(listings)
+      .set({ status: "visible" })
+      .where(eq(listings.id, id));
+    const limited = await jreq(mod, "/moderation/reports", {
+      body: { listingId: id, reason: "after limit" },
+      env: moderationEnv,
+    });
+    expect(limited.status).toBe(429);
+    const moderator = await login(db, { handle: "mod", role: "moderator" });
+    const reports = await jreq(mod, "/moderation/reports", {
+      method: "GET",
+      cookie: moderator.cookie,
+      env: envWithMods(moderator.oidcSub),
+    });
+    expect((await reports.json()).reports).toHaveLength(1);
   });
 
   test("rejects oversized reports and fails closed without a hashing salt", async () => {
