@@ -102,6 +102,14 @@ export const AppDetailPage: Component = () => {
   );
 
   const listing = createMemo<ListingV2 | null>(() => view().listing);
+  const description = createMemo(() => {
+    const item = listing();
+    return item ? pick(item.description, locale()).trim() : "";
+  });
+  // Short summaries fit under the title. Keep longer publisher text below
+  // the destination so it cannot push the install actions out of reach.
+  const shortDescription = () =>
+    description().length <= 140 && !description().includes("\n");
   const seenOn = () => (listing() ? (fromFeed()?.seenOn ?? []) : []);
   const resolving = () => view().resolving;
   const fetchFailed = () => view().fetchFailed;
@@ -409,7 +417,7 @@ export const AppDetailPage: Component = () => {
                   label={pick(l().name, locale())}
                   seed={l().id}
                   iconUrl={l().iconUrl}
-                  size={88}
+                  size={72}
                 />
                 <div class="detail-hero-text">
                   <h1 class="detail-title">{pick(l().name, locale())}</h1>
@@ -423,33 +431,12 @@ export const AppDetailPage: Component = () => {
                     <span class="detail-id-sep">/</span>
                     {l().slug}
                   </p>
-                  <Show
-                    when={
-                      l().badges?.includes("in_development") ||
-                      (l().tags ?? []).length > 0
-                    }
-                  >
-                    <div class="detail-chips">
-                      <Show when={l().badges?.includes("in_development")}>
-                        <span class="chip chip-dev">
-                          {t("inDevelopment", locale())}
-                        </span>
-                      </Show>
-                      <For each={l().tags ?? []}>
-                        {(tg) => (
-                          <A
-                            href={`/?tag=${encodeURIComponent(tg)}`}
-                            end
-                            class="chip chip-solid chip-link"
-                          >
-                            {tagLabel(tg, locale())}
-                          </A>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
                 </div>
               </header>
+
+              <Show when={shortDescription() && description()}>
+                <p class="detail-desc">{description()}</p>
+              </Show>
 
               <InstallPanel
                 listing={l()}
@@ -457,13 +444,23 @@ export const AppDetailPage: Component = () => {
                 refreshing={fetched.loading}
               />
 
-              <Show when={pick(l().description, locale()).trim()}>
-                {(desc) => (
-                  <section class="detail-section">
-                    <h2>{t("about", locale())}</h2>
-                    <p class="detail-desc">{desc()}</p>
-                  </section>
-                )}
+              <Show when={!shortDescription()}>
+                <section class="detail-section">
+                  <h2>{t("about", locale())}</h2>
+                  <p class="detail-desc">{description()}</p>
+                </section>
+              </Show>
+
+              <Show when={l().tags?.length}>
+                <nav class="detail-tags" aria-label={t("tagFilters", locale())}>
+                  <For each={l().tags}>
+                    {(tag) => (
+                      <A href={`/?tag=${encodeURIComponent(tag)}`} end>
+                        {tagLabel(tag, locale())}
+                      </A>
+                    )}
+                  </For>
+                </nav>
               </Show>
 
               <Show when={readme()}>

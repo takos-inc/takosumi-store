@@ -121,6 +121,11 @@ export const InstallPanel: Component<{
     }
   };
 
+  const copyLabel = () =>
+    copyStatus() === "copied"
+      ? t("copied", props.locale)
+      : t(isCustomOrigin() ? "copySavedLink" : "copyLink", props.locale);
+
   const copy = async () => {
     const url = installUrl();
     if (!url) return;
@@ -278,7 +283,10 @@ export const InstallPanel: Component<{
               {t("change", props.locale)}
             </button>
           </div>
-          <div class="install-actions">
+          <div
+            class="install-actions"
+            classList={{ "install-standard": !isCustomOrigin() }}
+          >
             <a
               ref={openLinkRef}
               class="btn btn-primary btn-lg"
@@ -321,17 +329,37 @@ export const InstallPanel: Component<{
             </Show>
             <button
               type="button"
-              class="btn btn-secondary"
+              class="btn btn-ghost install-copy"
               disabled={props.refreshing}
               onClick={copy}
+              title={copyLabel()}
+              aria-label={copyLabel()}
               aria-describedby="install-target-origin"
             >
-              {copyStatus() === "copied"
-                ? t("copied", props.locale)
-                : t(
-                    isCustomOrigin() ? "copySavedLink" : "copyLink",
-                    props.locale,
-                  )}
+              <svg
+                viewBox="0 0 24 24"
+                width="19"
+                height="19"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <Show
+                  when={copyStatus() === "copied"}
+                  fallback={
+                    <>
+                      <rect x="8" y="8" width="12" height="13" rx="2" />
+                      <path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2" />
+                    </>
+                  }
+                >
+                  <path d="m4 12 5 5L20 6" />
+                </Show>
+              </svg>
+              <span>{copyLabel()}</span>
             </button>
           </div>
           <Show when={copyStatus() === "failed"}>
@@ -342,7 +370,10 @@ export const InstallPanel: Component<{
           <span class="sr-only" aria-live="polite">
             {copyStatus() === "copied" ? t("copied", props.locale) : ""}
           </span>
-          <p id="install-handoff-hint" class="install-hint">
+          <p
+            id="install-handoff-hint"
+            class={isCustomOrigin() ? "install-hint" : "sr-only"}
+          >
             {isCustomOrigin()
               ? t("onceHint", props.locale)
               : t("installHint", props.locale)}

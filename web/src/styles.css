@@ -206,13 +206,16 @@ button {
   align-items: center;
   gap: var(--tg-s-2);
   min-height: 40px;
+  max-width: 100%;
   flex: none;
 }
 .brand-mark {
+  flex: none;
   display: block;
   border-radius: 6px;
 }
 .brand-name {
+  overflow-wrap: anywhere;
   font-weight: 750;
   font-size: var(--tg-fs-lg);
   letter-spacing: -0.02em;
@@ -220,6 +223,9 @@ button {
 .topbar-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
   gap: var(--tg-s-2);
   flex: none;
 }
@@ -517,16 +523,6 @@ main:focus {
   color: var(--tg-fg-muted);
   cursor: default;
 }
-.chip-solid {
-  min-height: 32px;
-  background: var(--tg-accent-soft);
-  border: 1px solid color-mix(in srgb, var(--tg-accent) 40%, var(--tg-line));
-  color: var(--tg-accent-text);
-  border-radius: var(--tg-r-full);
-  padding: 4px 12px;
-  font-size: var(--tg-fs-sm);
-  font-weight: 650;
-}
 .chip-dev {
   display: inline-flex;
   align-items: center;
@@ -544,13 +540,6 @@ main:focus {
   min-height: 20px;
   padding: 1px 8px;
   font-size: 11px;
-}
-.chip-link {
-  cursor: pointer;
-}
-.chip-link:hover {
-  border-color: var(--tg-accent);
-  color: var(--tg-accent-text);
 }
 
 .results-bar {
@@ -824,8 +813,8 @@ main:focus {
   flex: none;
 }
 .skel-icon-lg {
-  width: 88px;
-  height: 88px;
+  width: 72px;
+  height: 72px;
   border-radius: 24%;
 }
 .skeleton-card {
@@ -849,8 +838,8 @@ main:focus {
 .detail-hero {
   display: flex;
   align-items: center;
-  gap: var(--tg-s-5);
-  margin-bottom: var(--tg-s-5);
+  gap: var(--tg-s-4);
+  margin-bottom: var(--tg-s-4);
 }
 .detail-hero-text {
   min-width: 0;
@@ -907,19 +896,35 @@ main:focus {
 .scope-subtitle {
   margin: var(--tg-s-2) 0 0;
 }
-.detail-chips {
+.detail-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  margin-top: var(--tg-s-3);
+  gap: 0 var(--tg-s-4);
+  margin-top: var(--tg-s-2);
+}
+.detail-tags a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  max-width: 100%;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  overflow-wrap: anywhere;
+}
+.detail-tags a:hover,
+.detail-tags a:focus-visible {
+  color: var(--tg-fg);
+  text-decoration: underline;
 }
 
 .install-panel {
-  margin: var(--tg-s-5) 0;
-  padding: var(--tg-s-5);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-lg);
-  background: var(--tg-bg-elev);
+  margin-top: var(--tg-s-4);
+  padding-block: var(--tg-s-3) var(--tg-s-4);
+  border-block: 1px solid var(--tg-line);
+}
+.install-panel > .install-hint:first-child {
+  margin-top: 0;
 }
 .install-dev-head {
   margin-bottom: var(--tg-s-3);
@@ -935,6 +940,15 @@ main:focus {
   white-space: normal;
   overflow-wrap: anywhere;
   text-align: center;
+}
+.install-actions .btn-primary {
+  border-radius: var(--tg-r-full);
+}
+.install-actions .install-copy {
+  min-height: 44px;
+}
+.install-copy svg {
+  flex: none;
 }
 .install-action-text {
   min-width: 0;
@@ -964,8 +978,6 @@ main:focus {
   align-items: center;
   gap: var(--tg-s-1) var(--tg-s-3);
   margin-block: var(--tg-s-3);
-  padding-top: var(--tg-s-3);
-  border-top: 1px solid var(--tg-line);
   font-size: var(--tg-fs-xs);
 }
 .install-target-label {
@@ -980,8 +992,8 @@ main:focus {
 .install-change-btn {
   grid-column: 2;
   grid-row: 1 / 3;
-  min-height: 32px;
-  border-color: var(--tg-line);
+  min-height: 44px;
+  color: var(--tg-fg);
 }
 .install-error {
   margin-top: var(--tg-s-2);
@@ -1006,10 +1018,17 @@ main:focus {
 .install-origin-row input {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
+}
+.install-origin-buttons .btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .install-origin-buttons {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: var(--tg-s-2);
   flex: none;
 }
@@ -1023,6 +1042,7 @@ main:focus {
 }
 .detail-desc {
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--tg-fg);
   line-height: var(--tg-lh-body);
   white-space: pre-wrap;
@@ -1328,6 +1348,9 @@ main:focus {
 
 /* ===== Responsive ===== */
 @media (max-width: 720px) {
+  .topbar {
+    position: static;
+  }
   .topbar-inner {
     flex-wrap: wrap;
     padding: var(--tg-s-2) var(--tg-s-4);
@@ -1396,9 +1419,6 @@ main:focus {
 }
 
 @media (max-width: 480px) {
-  .install-panel {
-    padding: var(--tg-s-4);
-  }
   .install-origin-row {
     flex-direction: column;
     align-items: stretch;
@@ -1415,8 +1435,36 @@ main:focus {
     flex: 1 1 auto;
     padding-inline: var(--tg-s-3);
   }
-  .install-panel > .install-hint:first-child {
-    margin-top: 0;
+  .install-standard {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 44px;
+    gap: var(--tg-s-1);
+  }
+  .install-standard .btn-primary {
+    gap: var(--tg-s-1);
+    padding-inline: var(--tg-s-1);
+    font-size: var(--tg-fs-sm);
+  }
+  .install-standard .install-copy {
+    padding: 0;
+  }
+  .install-standard .install-copy span {
+    display: none;
+  }
+  /* Preserve the full Git URL and module path as text grows. */
+  .kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--tg-s-1);
+  }
+  .kv dt:not(:first-child) {
+    margin-top: var(--tg-s-2);
+  }
+  .kv-copy-row {
+    align-items: center;
+  }
+  .kv-copy-value {
+    min-width: 0;
+    flex-basis: 10rem;
   }
 }
 
@@ -1824,9 +1872,6 @@ a.manage-item-name:hover {
   .manage-item-name {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
-  }
-  .install-change-btn {
     min-height: 44px;
   }
   .results-bar .linklike,
