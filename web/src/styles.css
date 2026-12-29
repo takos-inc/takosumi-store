@@ -937,14 +937,17 @@ main:focus {
   text-align: center;
 }
 .install-action-text {
-  white-space: normal;
+  min-width: 0;
+  word-break: keep-all;
+  text-wrap: balance;
 }
 .install-action-mark {
-  display: inline-block;
-  white-space: nowrap;
+  flex: none;
+  line-height: 1;
 }
 .install-other-destination {
   display: inline-flex;
+  min-width: 0;
   flex-direction: column;
   align-items: center;
   max-width: 100%;
@@ -1410,6 +1413,7 @@ main:focus {
   }
   .install-actions .btn {
     flex: 1 1 auto;
+    padding-inline: var(--tg-s-3);
   }
   .install-panel > .install-hint:first-child {
     margin-top: 0;

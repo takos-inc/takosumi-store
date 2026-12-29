@@ -292,10 +292,9 @@ export const InstallPanel: Component<{
                 {isCustomOrigin()
                   ? t("openInTakos", props.locale)
                   : defaultLabel()}
-                {"\u00a0"}
-                <span class="install-action-mark" aria-hidden="true">
-                  ↗
-                </span>
+              </span>
+              <span class="install-action-mark" aria-hidden="true">
+                ↗
               </span>
             </a>
             <Show when={isCustomOrigin() && !props.refreshing}>
@@ -309,17 +308,14 @@ export const InstallPanel: Component<{
                 target="_blank"
                 rel="noreferrer noopener"
               >
-                <span class="install-action-text">
-                  <span class="install-other-destination">
-                    <span>{t("openDefaultTakosumi", props.locale)}</span>
-                    <span class="install-other-origin">
-                      {new URL(defaultOrigin).host}
-                    </span>
+                <span class="install-other-destination">
+                  <span>{t("openDefaultTakosumi", props.locale)}</span>
+                  <span class="install-other-origin">
+                    {new URL(defaultOrigin).host}
                   </span>
-                  {"\u00a0"}
-                  <span class="install-action-mark" aria-hidden="true">
-                    ↗
-                  </span>
+                </span>
+                <span class="install-action-mark" aria-hidden="true">
+                  ↗
                 </span>
               </a>
             </Show>
