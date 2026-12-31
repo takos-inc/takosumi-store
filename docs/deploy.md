@@ -25,7 +25,8 @@ bunx wrangler secret put SESSION_HASH_SALT --config "$STORE_WRANGLER_CONFIG"
 ```
 
 - Set `[vars].APP_URL` to your non-official HTTPS origin.
-- Self-host deployments must never reuse `store.takosumi.com`, the Worker name `takosumi-store`, or official backing resource names. The self-host wrapper fails closed if any official identity is configured.
+- Self-host deployments must never reuse `store.takosumi.com` (including subdomains, URL paths, case variants, trailing dots, and the standard HTTPS port), the Worker name `takosumi-store`, or official backing resource names. The self-host wrapper fails closed if any official identity is configured.
+- A rejected target or build failure happens before Wrangler deployment starts. If Wrangler cannot be started, nothing was sent to Wrangler. If a started Wrangler deployment exits nonzero or is interrupted, its result is indeterminate because an upload may already have succeeded. Check the configured target and the deployed Worker Version before retrying. The wrapper does not retry or automatically roll back.
 - Publishing stays disabled unless `SESSION_HASH_SALT`, `TAKOSUMI_ACCOUNTS_ISSUER_URL`, and `TAKOSUMI_ACCOUNTS_CLIENT_ID` are set.
 
 ## Consuming the Store

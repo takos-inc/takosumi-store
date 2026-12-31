@@ -19,16 +19,22 @@ function records(value: unknown): Record<string, unknown>[] {
 
 function routeHostname(value: unknown): string | null {
   if (typeof value !== "string" || value.trim() === "") return null;
-  const pattern = value.trim().toLowerCase();
+  const pattern = value.trim();
   try {
-    return new URL(pattern).hostname;
+    const url = /^[a-z][a-z\d+.-]*:\/\//iu.test(pattern)
+      ? new URL(pattern)
+      : new URL(`https://${pattern}`);
+    return url.hostname.replace(/[.]$/u, "").toLowerCase();
   } catch {
-    return pattern
-      .replace(/^\*\./u, "")
-      .split("/", 1)[0]!
-      .replace(/[.]$/u, "")
-      .split(":", 1)[0]!;
+    return null;
   }
+}
+
+function targetsOfficialStoreHostname(hostname: string | null): boolean {
+  return (
+    hostname === OFFICIAL_STORE_HOSTNAME ||
+    hostname?.endsWith(`.${OFFICIAL_STORE_HOSTNAME}`) === true
+  );
 }
 
 function routeTargetsOfficialStore(value: unknown): boolean {
@@ -38,9 +44,12 @@ function routeTargetsOfficialStore(value: unknown): boolean {
       ? (value as Record<string, unknown>).pattern
       : value;
   const hostname = routeHostname(pattern);
+  // Cloudflare supports a leading host wildcard. A wildcard on a parent
+  // domain can include the official hostname even when it is absent in full.
   return (
-    hostname === OFFICIAL_STORE_HOSTNAME ||
-    hostname?.endsWith(`.${OFFICIAL_STORE_HOSTNAME}`) === true
+    targetsOfficialStoreHostname(hostname) ||
+    (hostname?.startsWith("*") === true &&
+      OFFICIAL_STORE_HOSTNAME.endsWith(hostname.slice(1)))
   );
 }
 
@@ -57,7 +66,8 @@ export function assertSelfHostTarget(config: Record<string, unknown>): void {
     !Array.isArray(config.vars)
       ? (config.vars as Record<string, unknown>)
       : {};
-  const appUrl = String(vars.APP_URL ?? "").replace(/\/$/u, "");
+  const appUrl = String(vars.APP_URL ?? "");
+  const appHostname = routeHostname(appUrl);
   const routesOfficialStore =
     routeTargetsOfficialStore(config.route) ||
     routeTargetsOfficialStore(config.routes);
@@ -78,15 +88,37 @@ export function assertSelfHostTarget(config: Record<string, unknown>): void {
       OFFICIAL_R2_NAMES.has(bucket.bucket_name),
   );
   if (
-    appUrl === `https://${OFFICIAL_STORE_HOSTNAME}` ||
+    targetsOfficialStoreHostname(appHostname) ||
     config.name === OFFICIAL_STORE_WORKER ||
     routesOfficialStore ||
     databaseTargetsOfficialStore ||
     kvTargetsOfficialStore ||
     r2TargetsOfficialStore
   ) {
-    throw new Error("official_store_target_forbidden_in_self_host_wrapper");
+    throw new Error(
+      "Official Store targets are forbidden in self-host deployments.",
+    );
   }
+}
+
+/** A started Wrangler process that exits unsuccessfully may have uploaded bytes. */
+export function selfHostDeployFailure(result: {
+  error?: unknown;
+  pid?: number;
+  status: number | null;
+  signal: NodeJS.Signals | null;
+}): string | null {
+  if (result.status === 0 && !result.error && result.signal === null)
+    return null;
+  if (
+    result.status === null &&
+    result.signal === null &&
+    result.error &&
+    result.pid === undefined
+  ) {
+    return "Wrangler could not start. No deployment was sent.";
+  }
+  return "Deployment result is indeterminate. Wrangler may have uploaded to Cloudflare. Check the target and deployed Worker Version before retrying.";
 }
 
 async function main(): Promise<void> {
@@ -127,7 +159,14 @@ async function main(): Promise<void> {
     stdio: "inherit",
     env: process.env,
   });
-  if (build.status !== 0) throw new Error("self_host_build_failed");
+  if (build.error)
+    throw new Error(
+      "The self-host build could not start. Deployment was not attempted.",
+    );
+  if (build.status !== 0)
+    throw new Error(
+      "The self-host build failed. Deployment was not attempted.",
+    );
   const wrangler = resolve(root, "node_modules/wrangler/wrangler-dist/cli.js");
   const deploy = spawnSync(
     process.execPath,
@@ -138,7 +177,8 @@ async function main(): Promise<void> {
       env: process.env,
     },
   );
-  if (deploy.status !== 0) throw new Error("self_host_deploy_failed");
+  const deployFailure = selfHostDeployFailure(deploy);
+  if (deployFailure) throw new Error(deployFailure);
 }
 
 if (import.meta.main) {
@@ -147,9 +187,7 @@ if (import.meta.main) {
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "self_host_deploy_failed";
-    process.stderr.write(
-      `takosumi-store self-host deploy blocked: ${message}\n`,
-    );
+    process.stderr.write(`takosumi-store self-host deploy. ${message}\n`);
     process.exitCode = 1;
   }
 }
