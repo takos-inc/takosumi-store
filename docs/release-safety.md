@@ -57,6 +57,27 @@ tags, or source pins.
 
 ## Worker Release (`takosumi-store-worker`)
 
+Prepare a local candidate with the explicit dry-run flag before requesting a
+release review:
+
+```bash
+TMPDIR=/root/dev/tmp bun run deploy -- takosumi-store-worker --dry-run
+```
+
+This requires the same realized local config, its SHA-256 fence, exact Worker
+and D1 IDs, built assets, a clean source commit before and after the owner
+check, and the owner check itself. Cloudflare account and credential-shaped
+environment variables are removed from the check and Wrangler subprocesses.
+Wrangler's metrics and CF fetch flags are set to false, and its banner is
+hidden. It calls only Wrangler `deploy --dry-run` bundling, then reports the
+full bundle and asset digests and their local paths. It does not read remote
+D1, inspect versions, publish, or certify that the remote migration ledger is
+current.
+The ordinary release below still performs those checks before publication.
+To verify that candidate preparation stays offline, invoke it with an empty
+HOME and blocked network access.
+Unknown, repeated, or mixed flags are rejected before any release work begins.
+
 ```bash
 export TAKOSUMI_STORE_WRANGLER_CONFIG=/private/operator/store-staging.toml
 export TAKOSUMI_STORE_PUBLIC_ORIGIN=https://store-staging.example.net

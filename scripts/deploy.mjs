@@ -202,32 +202,39 @@ const CONTRACT = {
   ],
 };
 
-if (process.argv.includes("--contract")) {
+const rawArguments = process.argv.slice(2);
+if (rawArguments.length === 1 && rawArguments[0] === "--contract") {
   process.stdout.write(`${JSON.stringify(CONTRACT, null, 2)}\n`);
   process.exit(0);
 }
 
-const rawArguments = process.argv.slice(2);
-const requested = rawArguments.filter((argument) => !argument.startsWith("--"));
-const isStagingPathRequest = rawArguments[0] === STAGING_PATHS.surface;
-const requestedSurface = isStagingPathRequest
-  ? STAGING_PATHS.surface
-  : requested[0];
-if (
-  (!isStagingPathRequest && requested.length !== 1) ||
-  ![
-    W.surface,
-    STAGING.surface,
-    STAGING_PATHS.surface,
-    L.surface,
-    S.surface,
-  ].includes(requestedSurface)
-) {
+const requestedSurface = rawArguments[0];
+const remainingArguments = rawArguments.slice(1);
+const pathAction = remainingArguments[0];
+const validPathRequest =
+  requestedSurface === STAGING_PATHS.surface &&
+  (remainingArguments.length === 0 ||
+    (remainingArguments.length === 1 && pathAction === "--plan") ||
+    (remainingArguments.length === 3 &&
+      (pathAction === "--apply" || pathAction === "--rollback") &&
+      remainingArguments[1] === "--plan-sha256" &&
+      /^[a-f0-9]{64}$/u.test(remainingArguments[2])));
+const validRequest =
+  validPathRequest ||
+  (requestedSurface === W.surface &&
+    (remainingArguments.length === 0 ||
+      (remainingArguments.length === 1 &&
+        remainingArguments[0] === "--dry-run"))) ||
+  ([STAGING.surface, L.surface, S.surface].includes(requestedSurface) &&
+    remainingArguments.length === 0);
+if (!validRequest) {
   process.stderr.write(
-    `usage: bun run deploy -- <${W.surface}|${STAGING.surface}|${STAGING_PATHS.surface}|${L.surface}|${S.surface}>\n`,
+    `usage: bun run deploy -- --contract | ${W.surface} [--dry-run] | ${STAGING.surface} | ${STAGING_PATHS.surface} [--plan | (--apply|--rollback) --plan-sha256 <sha256>] | ${L.surface} | ${S.surface}\n`,
   );
   process.exit(1);
 }
+const workerDryRun =
+  requestedSurface === W.surface && remainingArguments[0] === "--dry-run";
 
 function die(message, detail = []) {
   process.stderr.write(`deploy blocked: ${message}\n`);
@@ -253,6 +260,24 @@ function run(command, args, options = {}) {
 
 function git(...args) {
   return run("git", args).trim();
+}
+
+function localCandidateEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (
+      /^(?:CLOUDFLARE_|CF_|WRANGLER_)/u.test(key) ||
+      /(?:^|_)(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY)(?:_|$)/u.test(
+        key,
+      )
+    )
+      delete env[key];
+  }
+  env.WRANGLER_SEND_METRICS = "false";
+  env.WRANGLER_HIDE_BANNER = "true";
+  env.CLOUDFLARE_CF_FETCH_ENABLED = "false";
+  env.CI = "true";
+  return env;
 }
 
 function configPathFromEnv() {
@@ -467,7 +492,7 @@ function validateConfig(configPath) {
   }
 }
 
-async function deployWorker() {
+async function deployWorker(candidateOnly = false) {
   const configPath = configPathFromEnv();
   const realized = validateConfig(configPath);
   const workerEntry = join(repo, "src/backend/index.ts");
@@ -484,30 +509,36 @@ async function deployWorker() {
   assertWorkerTargetFence(realized.source, realized);
   const { directory: migrationDirectory, names: migrationNames } =
     checkedInMigrationNames();
-  const workerLedgerViewDir = mkdtempSync(
-    join(tmpdir(), "takosumi-store-worker-migration-view-"),
-  );
-  chmodSync(workerLedgerViewDir, 0o700);
-  const workerLedgerConfig = join(workerLedgerViewDir, "wrangler.toml");
-  writePrivate(
-    workerLedgerConfig,
-    migrationConfigSource(realized.source, migrationDirectory),
-  );
-  const workerLedger = d1Read(
-    realized.databaseName,
-    workerLedgerConfig,
-    migrationLedgerReadbackSql(realized.migrationsTable),
-  );
-  assertCompleteMigrationLedger(migrationNames, workerLedger);
-  process.stdout.write(
-    "remote D1 migration ledger: complete checked-in prefix\n",
-  );
+  if (!candidateOnly) {
+    const workerLedgerViewDir = mkdtempSync(
+      join(tmpdir(), "takosumi-store-worker-migration-view-"),
+    );
+    chmodSync(workerLedgerViewDir, 0o700);
+    const workerLedgerConfig = join(workerLedgerViewDir, "wrangler.toml");
+    writePrivate(
+      workerLedgerConfig,
+      migrationConfigSource(realized.source, migrationDirectory),
+    );
+    const workerLedger = d1Read(
+      realized.databaseName,
+      workerLedgerConfig,
+      migrationLedgerReadbackSql(realized.migrationsTable),
+    );
+    assertCompleteMigrationLedger(migrationNames, workerLedger);
+    process.stdout.write(
+      "remote D1 migration ledger: complete checked-in prefix\n",
+    );
+  }
   const commit = git("rev-parse", "HEAD");
+  const candidateEnv = candidateOnly ? localCandidateEnv() : undefined;
   process.stdout.write(
     `source ${commit} (${git("rev-parse", "--abbrev-ref", "HEAD")})\n`,
   );
   process.stdout.write(`\n==> ${OWNER_GATE}\n`);
-  run("bun", ["run", "check"], { stdio: "inherit" });
+  run("bun", ["run", "check"], {
+    stdio: "inherit",
+    env: candidateEnv,
+  });
 
   const outDir = mkdtempSync(join(tmpdir(), "takosumi-store-deploy-"));
   chmodSync(outDir, 0o700);
@@ -528,7 +559,7 @@ async function deployWorker() {
         "--config",
         configPath,
       ],
-      { allowFailure: true },
+      { allowFailure: true, env: candidateEnv },
     );
   } catch (error) {
     process.stderr.write(`${error.stdout ?? ""}${error.stderr ?? ""}\n`);
@@ -545,6 +576,24 @@ async function deployWorker() {
   process.stdout.write(
     `candidate ${bundlePath} sha256 ${bundleDigest.slice(0, 16)}\nassets sha256 ${assetsDigest.slice(0, 16)}\n`,
   );
+
+  if (candidateOnly) {
+    if (git("rev-parse", "HEAD") !== commit)
+      die("the source commit changed during candidate preparation");
+    if (readFileSync(configPath, "utf8") !== realized.source)
+      die("the realized config changed during candidate preparation");
+    if (git("status", "--porcelain"))
+      die("the worktree changed during candidate preparation");
+    if (
+      sha256(readFileSync(bundlePath)) !== bundleDigest ||
+      assetTreeDigest(assetsDirectory) !== assetsDigest
+    )
+      die("the local candidate bundle or assets changed during preparation");
+    process.stdout.write(
+      `${JSON.stringify({ kind: "takos.deploy-candidate@v1", surface: W.surface, target: `cloudflare-worker:${realized.workerName}`, databaseId: realized.databaseId, origin: realized.origin, commit, configSha256: sha256(realized.source), bundlePath, bundleDigest, assetsPath: assetsDirectory, assetsDigest, migrationNames, status: "LOCAL_ONLY" }, null, 2)}\n`,
+    );
+    return;
+  }
 
   let previous;
   try {
@@ -1197,5 +1246,5 @@ if (requestedSurface === STAGING_PATHS.surface) {
 } else if (requestedSurface === STAGING.surface) {
   await deployStagingCode();
 } else {
-  await deployWorker();
+  await deployWorker(workerDryRun);
 }

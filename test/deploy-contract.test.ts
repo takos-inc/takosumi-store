@@ -1,5 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
@@ -10,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { delimiter } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
   assertSharedStagingGrantBinding,
@@ -19,12 +22,333 @@ import {
   requireMigrationPrefix,
   parseRealizedConfig,
   realizedOrigin,
+  sha256,
   verifySchemaMigrationProjection,
 } from "../scripts/deploy-runtime.mjs";
 
 const repo = join(import.meta.dir, "..");
 
 describe("Store deploy entrypoint", () => {
+  test("rejects malformed release commands before invoking any provider or owner gate", () => {
+    const fixture = mkdtempSync(join(tmpdir(), "store-deploy-cli-"));
+    const bin = join(fixture, "bin");
+    const calls = join(fixture, "calls");
+    const fixtureRepo = join(fixture, "repo");
+    mkdirSync(bin);
+    mkdirSync(join(fixtureRepo, "scripts"), { recursive: true });
+    mkdirSync(join(fixtureRepo, "spec"));
+    for (const file of [
+      "scripts/deploy.mjs",
+      "scripts/deploy-runtime.mjs",
+      "spec/listing-source.ts",
+    ])
+      copyFileSync(join(repo, file), join(fixtureRepo, file));
+    writeFileSync(
+      join(bin, "bun"),
+      '#!/bin/sh\nprintf "bun %s\\n" "$*" >> "$CALLS"\n',
+    );
+    chmodSync(join(bin, "bun"), 0o755);
+    try {
+      const env = {
+        ...process.env,
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+        CALLS: calls,
+        TAKOSUMI_STORE_WRANGLER_CONFIG: "",
+        TAKOSUMI_STORE_PUBLIC_ORIGIN: "",
+        CLOUDFLARE_API_TOKEN: "",
+        CF_API_TOKEN: "",
+      };
+      const invalid = [
+        [],
+        ["--contract", "takosumi-store-worker"],
+        ["takosumi-store-worker", "--contract"],
+        ["takosumi-store-worker", "--dry-run", "--dry-run"],
+        ["takosumi-store-worker", "--dryrun"],
+        ["--dry-run", "takosumi-store-worker"],
+        ["takosumi-store-worker", "takosumi-store-schema-current"],
+        ["takosumi-store-staging-code", "--dry-run"],
+        ["takosumi-store-official-listings", "--plan"],
+        ["takosumi-store-schema-current", "--dry-run"],
+        ["takosumi-store-staging-paths", "--plan", "--apply"],
+        ["takosumi-store-staging-paths", "--apply", "--plan-sha256", "a"],
+        [
+          "takosumi-store-staging-paths",
+          "--plan-sha256",
+          "a".repeat(64),
+          "--apply",
+        ],
+        [
+          "takosumi-store-staging-paths",
+          "--apply",
+          "--plan-sha256",
+          "a".repeat(64),
+          "--rollback",
+        ],
+      ];
+      for (const args of invalid) {
+        const result = spawnSync(
+          process.execPath,
+          [join(fixtureRepo, "scripts/deploy.mjs"), ...args],
+          {
+            cwd: fixtureRepo,
+            env,
+            encoding: "utf8",
+          },
+        );
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain("usage: bun run deploy");
+        expect(existsSync(calls)).toBe(false);
+      }
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
+  test("worker dry-run builds a local candidate without remote reads or publication", () => {
+    const fixture = mkdtempSync(join(tmpdir(), "store-deploy-candidate-"));
+    const fixtureRepo = join(fixture, "repo");
+    const calls = join(fixture, "calls");
+    const bin = join(fixture, "bin");
+    const config = join(fixture, "operator.toml");
+    for (const directory of [
+      fixtureRepo,
+      bin,
+      join(fixtureRepo, "scripts"),
+      join(fixtureRepo, "spec"),
+      join(fixtureRepo, "src/backend"),
+      join(fixtureRepo, "dist"),
+      join(fixtureRepo, "migrations"),
+      join(fixtureRepo, "node_modules/.bin"),
+    ])
+      mkdirSync(directory, { recursive: true });
+    for (const file of [
+      "scripts/deploy.mjs",
+      "scripts/deploy-runtime.mjs",
+      "spec/listing-source.ts",
+    ])
+      copyFileSync(join(repo, file), join(fixtureRepo, file));
+    writeFileSync(
+      join(fixtureRepo, "src/backend/index.ts"),
+      'export default { fetch() { return new Response("ok"); } };\n',
+    );
+    writeFileSync(join(fixtureRepo, "dist/index.html"), "<h1>fixture</h1>\n");
+    writeFileSync(join(fixtureRepo, "migrations/0001.sql"), "SELECT 1;\n");
+    writeFileSync(join(fixtureRepo, "package.json"), '{"version":"0.0.0"}\n');
+    const wrangler = join(fixtureRepo, "node_modules/.bin/wrangler");
+    writeFileSync(
+      wrangler,
+      '#!/bin/sh\n[ -z "$CLOUDFLARE_API_TOKEN" ] && [ -z "$CF_API_TOKEN" ] && [ -z "$CLOUDFLARE_ACCOUNT_ID" ] && [ -z "$EXTRA_SECRET" ] || exit 22\n[ "$WRANGLER_SEND_METRICS" = false ] && [ "$WRANGLER_HIDE_BANNER" = true ] && [ "$CLOUDFLARE_CF_FETCH_ENABLED" = false ] || exit 23\nprintf "wrangler %s\\n" "$*" >> "$CALLS"\n[ "$1" = deploy ] || exit 20\nshift\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = --outdir ]; then shift; mkdir -p "$1"; printf "export default {};\\n" > "$1/index.js"; exit 0; fi\n  shift\ndone\nexit 21\n',
+    );
+    chmodSync(wrangler, 0o755);
+    writeFileSync(
+      join(bin, "bun"),
+      '#!/bin/sh\n[ -z "$CLOUDFLARE_API_TOKEN" ] && [ -z "$CF_API_TOKEN" ] && [ -z "$CLOUDFLARE_ACCOUNT_ID" ] && [ -z "$EXTRA_SECRET" ] || exit 22\n[ "$WRANGLER_SEND_METRICS" = false ] && [ "$WRANGLER_HIDE_BANNER" = true ] && [ "$CLOUDFLARE_CF_FETCH_ENABLED" = false ] || exit 23\nprintf "bun %s\\n" "$*" >> "$CALLS"\nif [ "$SWITCH_HEAD_DURING_CHECK" = 1 ]; then git -C "$FIXTURE_REPO" -c user.name=Fixture -c user.email=fixture@example.test commit --allow-empty -qm switched; fi\n',
+    );
+    chmodSync(join(bin, "bun"), 0o755);
+    const configSource = [
+      'name = "store-preview"',
+      "[vars]",
+      'APP_URL = "https://store-preview.takosumi.test"',
+      "[[d1_databases]]",
+      'binding = "DB"',
+      'database_name = "preview-db"',
+      'database_id = "fixture-db-id"',
+      'migrations_dir = "../migrations"',
+      "[[routes]]",
+      'pattern = "store-preview.takosumi.test"',
+      "",
+    ].join("\n");
+    writeFileSync(config, configSource);
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: fixtureRepo });
+      execFileSync("git", ["add", "."], { cwd: fixtureRepo });
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.test",
+          "commit",
+          "-qm",
+          "fixture",
+        ],
+        { cwd: fixtureRepo },
+      );
+      const env = {
+        ...process.env,
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+        CALLS: calls,
+        FIXTURE_REPO: fixtureRepo,
+        TMPDIR: fixture,
+        CLOUDFLARE_API_TOKEN: "fixture-token",
+        CF_API_TOKEN: "fixture-token",
+        CLOUDFLARE_ACCOUNT_ID: "fixture-account",
+        EXTRA_SECRET: "fixture-secret",
+        WRANGLER_SEND_METRICS: "true",
+        WRANGLER_HIDE_BANNER: "false",
+        CLOUDFLARE_CF_FETCH_ENABLED: "true",
+        TAKOSUMI_STORE_WRANGLER_CONFIG: config,
+        TAKOSUMI_STORE_PUBLIC_ORIGIN: "https://store-preview.takosumi.test",
+        TAKOSUMI_STORE_WORKER_CONFIG_SHA256: sha256(configSource),
+        TAKOSUMI_STORE_EXPECTED_WORKER: "store-preview",
+        TAKOSUMI_STORE_EXPECTED_DATABASE_ID: "fixture-db-id",
+      };
+      const normalEnv = {
+        ...env,
+        CLOUDFLARE_API_TOKEN: "",
+        CF_API_TOKEN: "",
+        CLOUDFLARE_ACCOUNT_ID: "",
+        EXTRA_SECRET: "",
+        WRANGLER_SEND_METRICS: "false",
+        WRANGLER_HIDE_BANNER: "true",
+        CLOUDFLARE_CF_FETCH_ENABLED: "false",
+      };
+      for (const overrides of [
+        { TAKOSUMI_STORE_WORKER_CONFIG_SHA256: "0".repeat(64) },
+        { TAKOSUMI_STORE_EXPECTED_WORKER: "wrong-worker" },
+        { TAKOSUMI_STORE_EXPECTED_DATABASE_ID: "wrong-db" },
+      ]) {
+        const rejected = spawnSync(
+          process.execPath,
+          [
+            join(fixtureRepo, "scripts/deploy.mjs"),
+            "takosumi-store-worker",
+            "--dry-run",
+          ],
+          { cwd: fixtureRepo, env: { ...env, ...overrides }, encoding: "utf8" },
+        );
+        expect(rejected.status).toBe(1);
+        expect(existsSync(calls)).toBe(false);
+      }
+      writeFileSync(join(fixtureRepo, "dirty"), "untracked\n");
+      const dirty = spawnSync(
+        process.execPath,
+        [
+          join(fixtureRepo, "scripts/deploy.mjs"),
+          "takosumi-store-worker",
+          "--dry-run",
+        ],
+        { cwd: fixtureRepo, env, encoding: "utf8" },
+      );
+      expect(dirty.status).toBe(1);
+      expect(existsSync(calls)).toBe(false);
+      rmSync(join(fixtureRepo, "dirty"));
+      const result = spawnSync(
+        process.execPath,
+        [
+          join(fixtureRepo, "scripts/deploy.mjs"),
+          "takosumi-store-worker",
+          "--dry-run",
+        ],
+        {
+          cwd: fixtureRepo,
+          env,
+          encoding: "utf8",
+        },
+      );
+      expect(result.status).toBe(0);
+      const candidate = JSON.parse(
+        result.stdout.slice(result.stdout.lastIndexOf("\n{") + 1),
+      );
+      expect(candidate).toMatchObject({
+        kind: "takos.deploy-candidate@v1",
+        target: "cloudflare-worker:store-preview",
+        databaseId: "fixture-db-id",
+        status: "LOCAL_ONLY",
+        configSha256: sha256(configSource),
+      });
+      expect(candidate.bundleDigest).toBe(
+        sha256(readFileSync(candidate.bundlePath, "utf8")),
+      );
+      expect(candidate.assetsDigest).toMatch(/^[a-f0-9]{64}$/);
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
+        "bun run check",
+        expect.stringContaining("wrangler deploy"),
+      ]);
+      expect(readFileSync(calls, "utf8")).toContain("--dry-run");
+      expect(readFileSync(calls, "utf8")).not.toMatch(
+        /d1|deployments|versions|--no-bundle/,
+      );
+
+      writeFileSync(calls, "");
+      for (const [args, expected] of [
+        [
+          ["takosumi-store-staging-paths"],
+          "bun scripts/deploy-staging-paths.ts",
+        ],
+        [
+          ["takosumi-store-staging-paths", "--plan"],
+          "bun scripts/deploy-staging-paths.ts --plan",
+        ],
+        [
+          [
+            "takosumi-store-staging-paths",
+            "--apply",
+            "--plan-sha256",
+            "a".repeat(64),
+          ],
+          `bun scripts/deploy-staging-paths.ts --apply --plan-sha256 ${"a".repeat(64)}`,
+        ],
+        [
+          ["takosumi-store-official-listings"],
+          "bun scripts/deploy-official-listings.ts",
+        ],
+      ] as const) {
+        const dispatch = spawnSync(
+          process.execPath,
+          [join(fixtureRepo, "scripts/deploy.mjs"), ...args],
+          {
+            cwd: fixtureRepo,
+            env: normalEnv,
+            encoding: "utf8",
+          },
+        );
+        expect(dispatch.status).toBe(0);
+        expect(readFileSync(calls, "utf8").trim().split("\n").at(-1)).toBe(
+          expected,
+        );
+      }
+      for (const surface of [
+        "takosumi-store-worker",
+        "takosumi-store-staging-code",
+      ]) {
+        writeFileSync(calls, "");
+        const dispatch = spawnSync(
+          process.execPath,
+          [join(fixtureRepo, "scripts/deploy.mjs"), surface],
+          { cwd: fixtureRepo, env: normalEnv, encoding: "utf8" },
+        );
+        expect(dispatch.status).toBe(1);
+        expect(readFileSync(calls, "utf8")).toContain("wrangler d1 execute");
+        expect(readFileSync(calls, "utf8")).not.toContain("wrangler deploy");
+      }
+      writeFileSync(calls, "");
+      const switched = spawnSync(
+        process.execPath,
+        [
+          join(fixtureRepo, "scripts/deploy.mjs"),
+          "takosumi-store-worker",
+          "--dry-run",
+        ],
+        {
+          cwd: fixtureRepo,
+          env: { ...env, SWITCH_HEAD_DURING_CHECK: "1" },
+          encoding: "utf8",
+        },
+      );
+      expect(switched.status).toBe(1);
+      expect(switched.stderr).toContain(
+        "source commit changed during candidate preparation",
+      );
+      expect(readFileSync(calls, "utf8")).toContain("wrangler deploy");
+      expect(readFileSync(calls, "utf8")).not.toMatch(
+        /d1|deployments|versions|--no-bundle/,
+      );
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
   test("answers the contract without touching a target", () => {
     const raw = execFileSync("bun", ["run", "deploy", "--", "--contract"], {
       cwd: repo,
