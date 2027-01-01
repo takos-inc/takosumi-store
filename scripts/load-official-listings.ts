@@ -109,8 +109,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "yurucommu",
     git: "https://github.com/takos-inc/yurucommu.git",
     path: "deploy/takoform-edge-v2",
-    ref: "bd5712db311acfc237fcf9878cd58ae63f202a71",
-    releaseTag: "v2.5.8",
+    ref: "ce9a7f791758bed76ba0084c13ced3eb2a7f41e6",
+    releaseTag: "v2.5.9",
     availability: "visible",
     display: {
       kind: "worker",
@@ -362,8 +362,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "yurumeet",
     git: "https://github.com/takos-inc/yurumeet.git",
     path: "deploy/takoform-edge-v2",
-    ref: "a1054810b844a657d1248ba190661af7074a38e6",
-    releaseTag: "v0.2.5",
+    ref: "b9e56f0be7e2b2e6b9c9d046c3f1d70c978496ed",
+    releaseTag: "v0.2.6",
     availability: "visible",
     display: {
       kind: "worker",
@@ -385,8 +385,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos",
     git: "https://github.com/takos-inc/takos.git",
     path: "deploy/takoform-edge-v2",
-    ref: "0bf2da8a4102217219f0bb62b790a9cbc493098d",
-    releaseTag: "v0.12.11",
+    ref: "70744857f77375e84d66b5aa5bf9deae3eee2b86",
+    releaseTag: "v0.12.12",
     availability: "visible",
     display: {
       kind: "worker",
@@ -1105,8 +1105,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-git",
     git: "https://github.com/takos-inc/takos-git.git",
     path: "deploy/takoform-edge-v2",
-    ref: "653e346fa5f87b748d77d56512e4b8c4a8e58814",
-    releaseTag: "v0.6.6",
+    ref: "8b36b8a81adfd53d20797ba8d383a72fa8f83bb0",
+    releaseTag: "v0.7.0",
     availability: "visible",
     display: {
       kind: "storage",
