@@ -572,9 +572,6 @@ function buildWorkerCandidate(
   const candidateOnly = candidateMigrationNames !== undefined;
   const workerEntry = join(repo, "src/backend/index.ts");
   const assetsDirectory = join(repo, "dist");
-  if (!existsSync(workerEntry) || !existsSync(assetsDirectory)) {
-    die("the Worker entrypoint and built assets must exist before bundling");
-  }
   const candidateEnv = candidateOnly ? localCandidateEnv() : undefined;
   process.stdout.write(
     `source ${commit} (${git("rev-parse", "--abbrev-ref", "HEAD")})\n`,
@@ -584,6 +581,10 @@ function buildWorkerCandidate(
     stdio: "inherit",
     env: candidateEnv,
   });
+  // The owner gate also builds the assets.
+  if (!existsSync(workerEntry) || !existsSync(assetsDirectory)) {
+    die("the Worker entrypoint and built assets must exist before bundling");
+  }
 
   const outDir = mkdtempSync(join(tmpdir(), "takosumi-store-deploy-"));
   chmodSync(outDir, 0o700);
