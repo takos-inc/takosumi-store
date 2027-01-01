@@ -56,11 +56,34 @@ export TAKOSUMI_STORE_PUBLIC_ORIGIN=https://store-staging.example.net
 export TAKOSUMI_STORE_WORKER_CONFIG_SHA256=<sha256-of-realized-wrangler-config>
 export TAKOSUMI_STORE_EXPECTED_WORKER=<exact-realized-worker-name>
 export TAKOSUMI_STORE_EXPECTED_DATABASE_ID=<exact-realized-database-id>
+export TAKOSUMI_STORE_MAINTENANCE_WORKER=<worker-that-answers-while-closed>
+export CLOUDFLARE_ACCOUNT_ID=<account-id>
+export CLOUDFLARE_API_TOKEN=<token>
 
-bun run deploy -- takosumi-store-worker
+bun run deploy -- takosumi-store-worker apply
+bun run deploy -- takosumi-store-worker apply --confirm <printed-value>
+bun run deploy -- takosumi-store-worker open --version <printed-version>
+bun run deploy -- takosumi-store-worker open --version <printed-version> --confirm <printed-value>
 ```
 
-The entrypoint derives the Worker target solely from the realized config, verifies the config digest, Worker name, and D1 database ID fences, requires `TAKOSUMI_STORE_PUBLIC_ORIGIN` to match `[vars].APP_URL`, replays the dry-run `index.js` bundle with `--no-bundle`, and probes `/tcs/v2/server-info` and `/tcs/v2/listings?limit=1` after publish. A failed readback is indeterminate: inspect the recorded previous version instead of retrying blindly. See [release-safety.md](./release-safety.md).
+Without `--confirm`, every step only reads and prints its plan.
+
+| Step | Changes | Leaves alone |
+| --- | --- | --- |
+| `apply` | The Worker code and assets | Hostnames and cron |
+| `open` | The configured cron, then the configured hostnames | Code |
+| `close` | The same hostnames, back to the maintenance Worker, then removes the cron | Code |
+
+`close` works from any checkout and needs only the config, the maintenance Worker name and the Cloudflare credentials:
+
+```bash
+bun run deploy -- takosumi-store-worker close
+bun run deploy -- takosumi-store-worker close --confirm <printed-value>
+```
+
+Every route in the config must be a custom domain that already points at the Store or the maintenance Worker. The command does not create hostnames.
+
+The entrypoint derives the Worker target solely from the realized config, verifies the config digest, Worker name, and D1 database ID fences, requires `TAKOSUMI_STORE_PUBLIC_ORIGIN` to match `[vars].APP_URL`, replays the dry-run `index.js` bundle with `--no-bundle`, and probes `/healthz`, `/tcs/v2/server-info` and `/tcs/v2/listings?limit=1` for up to two minutes once the Store is open. A failed readback is indeterminate: read the target, and close the Store if customers could see the problem. See [release-safety.md](./release-safety.md).
 
 ### D1 Schema Migration (`takosumi-store-schema-current`)
 

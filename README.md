@@ -31,8 +31,12 @@ bun run dev       # wrangler dev (local D1)
 This repository deploys as a guarded Cloudflare Worker, not an OpenTofu Capsule (there is no `outputs.tf`). Official deployments use:
 
 ```bash
-bun run deploy -- takosumi-store-worker
+bun run deploy -- takosumi-store-worker apply
+bun run deploy -- takosumi-store-worker open --version <version>
+bun run deploy -- takosumi-store-worker close
 ```
+
+Each command is a read-only plan until you repeat it with the printed `--confirm` value.
 
 The official read deployment is served at `https://store.takosumi.com` (read-only unless Takosumi Accounts OIDC settings and `SESSION_HASH_SALT` are configured). Production resource IDs, hostnames, and OIDC secrets are operator-owned and stay outside this repository.
 
