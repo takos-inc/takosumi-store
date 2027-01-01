@@ -40,6 +40,7 @@ describe("Store deploy entrypoint", () => {
     for (const file of [
       "scripts/deploy.mjs",
       "scripts/deploy-runtime.mjs",
+      "scripts/store-release-exposure.ts",
       "spec/listing-source.ts",
     ])
       copyFileSync(join(repo, file), join(fixtureRepo, file));
@@ -61,6 +62,11 @@ describe("Store deploy entrypoint", () => {
       const invalid = [
         [],
         ["--contract", "takosumi-store-worker"],
+        ["takosumi-store-worker"],
+        ["takosumi-store-worker", "apply", "--dry-run"],
+        ["takosumi-store-worker", "open"],
+        ["takosumi-store-worker", "open", "--version", "latest"],
+        ["takosumi-store-worker", "close", "--version", "a"],
         ["takosumi-store-worker", "--contract"],
         ["takosumi-store-worker", "--dry-run", "--dry-run"],
         ["takosumi-store-worker", "--dryrun"],
@@ -124,6 +130,7 @@ describe("Store deploy entrypoint", () => {
     for (const file of [
       "scripts/deploy.mjs",
       "scripts/deploy-runtime.mjs",
+      "scripts/store-release-exposure.ts",
       "spec/listing-source.ts",
     ])
       copyFileSync(join(repo, file), join(fixtureRepo, file));
@@ -309,14 +316,14 @@ describe("Store deploy entrypoint", () => {
           expected,
         );
       }
-      for (const surface of [
-        "takosumi-store-worker",
-        "takosumi-store-staging-code",
+      for (const args of [
+        ["takosumi-store-worker", "apply"],
+        ["takosumi-store-staging-code"],
       ]) {
         writeFileSync(calls, "");
         const dispatch = spawnSync(
           process.execPath,
-          [join(fixtureRepo, "scripts/deploy.mjs"), surface],
+          [join(fixtureRepo, "scripts/deploy.mjs"), ...args],
           { cwd: fixtureRepo, env: normalEnv, encoding: "utf8" },
         );
         expect(dispatch.status).toBe(1);

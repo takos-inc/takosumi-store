@@ -36,10 +36,18 @@ import {
   verifySchemaMigrationProjection,
   sha256,
 } from "./deploy-runtime.mjs";
+import {
+  applyStore,
+  exposeStore,
+  hiddenStoreConfig,
+  parseStoreAction,
+  storeTarget,
+} from "./store-release-exposure.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OWNER_GATE = "bun run check";
 const CONFIG_ENV = "TAKOSUMI_STORE_WRANGLER_CONFIG";
+const MAINTENANCE_ENV = "TAKOSUMI_STORE_MAINTENANCE_WORKER";
 const WRANGLER = resolve(repo, "node_modules/.bin/wrangler");
 
 const W = { surface: "takosumi-store-worker" };
@@ -77,16 +85,18 @@ const CONTRACT = {
         "TAKOSUMI_STORE_WORKER_CONFIG_SHA256",
         "TAKOSUMI_STORE_EXPECTED_WORKER",
         "TAKOSUMI_STORE_EXPECTED_DATABASE_ID",
+        MAINTENANCE_ENV,
+        "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_ACCOUNT_ID",
       ],
       triggers: [],
       obligations: {
-        provenance: `refuses a dirty worktree, requires exact TAKOSUMI_STORE_WORKER_CONFIG_SHA256, TAKOSUMI_STORE_EXPECTED_WORKER, and TAKOSUMI_STORE_EXPECTED_DATABASE_ID fences, requires the remote D1 ledger to equal every checked-in migration before publication, runs ${OWNER_GATE}, and builds exactly one executable index.js through Wrangler's dry-run bundler for --no-bundle replay; the Worker name and public origin come from the operator's ${CONFIG_ENV} and TAKOSUMI_STORE_PUBLIC_ORIGIN, and template values are rejected`,
+        provenance: `refuses a dirty worktree, requires exact TAKOSUMI_STORE_WORKER_CONFIG_SHA256, TAKOSUMI_STORE_EXPECTED_WORKER, and TAKOSUMI_STORE_EXPECTED_DATABASE_ID fences, requires the remote D1 ledger to equal every checked-in migration before publication, runs ${OWNER_GATE}, and builds exactly one executable index.js through Wrangler's dry-run bundler for --no-bundle replay; the Worker name and public origin come from the operator's ${CONFIG_ENV} and TAKOSUMI_STORE_PUBLIC_ORIGIN, and template values are rejected; apply, open and close are read-only plans until --confirm repeats the printed confirmation`,
         "post-conditions":
-          "reads the exact v2 server-info and v2 listings routes at the HTTPS TAKOSUMI_STORE_PUBLIC_ORIGIN, requiring JSON, spec 2.0, and server.baseUrl equal to that origin",
-        reversal:
-          "reads the active Worker Version through the same realized Wrangler config before publish and records it; restore that version through Wrangler using the same --config path",
+          "apply uploads without routes or cron and requires the new Version at 100 percent with unchanged hostnames and cron; open reads the exact v2 server-info and v2 listings routes at the HTTPS TAKOSUMI_STORE_PUBLIC_ORIGIN for a bounded time, requiring JSON, spec 2.0, and server.baseUrl equal to that origin",
+        reversal: `close returns every hostname to ${MAINTENANCE_ENV} and removes the cron from any checkout, using CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; apply records the previous Worker Version`,
         "failure-handling":
-          "prints provider diagnostics, distinguishes pre-publication from post-publication failure, and never retries blindly; a failed v2 readback names the recorded previous version for operator reconciliation",
+          "prints provider diagnostics, distinguishes pre-publication from post-publication failure, repeats only reads, never takes a hostname from an unknown Worker or replaces a DNS record, and names the previous Version or the close command",
       },
     },
     {
@@ -219,17 +229,19 @@ const validPathRequest =
       (pathAction === "--apply" || pathAction === "--rollback") &&
       remainingArguments[1] === "--plan-sha256" &&
       /^[a-f0-9]{64}$/u.test(remainingArguments[2])));
+const storeAction =
+  requestedSurface === W.surface ? parseStoreAction(remainingArguments) : null;
 const validRequest =
   validPathRequest ||
+  storeAction !== null ||
   (requestedSurface === W.surface &&
-    (remainingArguments.length === 0 ||
-      (remainingArguments.length === 1 &&
-        remainingArguments[0] === "--dry-run"))) ||
+    remainingArguments.length === 1 &&
+    remainingArguments[0] === "--dry-run") ||
   ([STAGING.surface, L.surface, S.surface].includes(requestedSurface) &&
     remainingArguments.length === 0);
 if (!validRequest) {
   process.stderr.write(
-    `usage: bun run deploy -- --contract | ${W.surface} [--dry-run] | ${STAGING.surface} | ${STAGING_PATHS.surface} [--plan | (--apply|--rollback) --plan-sha256 <sha256>] | ${L.surface} | ${S.surface}\n`,
+    `usage: bun run deploy -- --contract | ${W.surface} (--dry-run | apply [--confirm <value>] | open --version <version> [--confirm <value>] | close [--confirm <value>]) | ${STAGING.surface} | ${STAGING_PATHS.surface} [--plan | (--apply|--rollback) --plan-sha256 <sha256>] | ${L.surface} | ${S.surface}\n`,
   );
   process.exit(1);
 }
@@ -492,14 +504,10 @@ function validateConfig(configPath) {
   }
 }
 
-async function deployWorker(candidateOnly = false) {
+async function deployWorker(candidateOnly, confirm) {
   const configPath = configPathFromEnv();
   const realized = validateConfig(configPath);
-  const workerEntry = join(repo, "src/backend/index.ts");
-  const assetsDirectory = join(repo, "dist");
-  if (!existsSync(workerEntry) || !existsSync(assetsDirectory)) {
-    die("the Worker entrypoint and built assets must exist before bundling");
-  }
+  const config = Bun.TOML.parse(realized.source);
   const dirty = git("status", "--porcelain");
   if (dirty)
     die(
@@ -530,6 +538,43 @@ async function deployWorker(candidateOnly = false) {
     );
   }
   const commit = git("rev-parse", "HEAD");
+  if (candidateOnly) {
+    buildWorkerCandidate(configPath, realized, commit, migrationNames);
+    return;
+  }
+  const target = storeTarget(config, requireEnv(process.env, MAINTENANCE_ENV));
+  let candidate;
+  await applyStore(
+    target,
+    `${commit.slice(0, 12)}-${sha256(realized.source).slice(0, 12)}`,
+    confirm,
+    {
+      ...storeDependencies(realized.origin),
+      prepare: async () => {
+        candidate = buildWorkerCandidate(configPath, realized, commit);
+        return {
+          commit,
+          bundleDigest: candidate.bundleDigest,
+          assetsDigest: candidate.assetsDigest,
+        };
+      },
+      upload: async () => uploadWorkerCandidate(config, candidate),
+    },
+  );
+}
+
+function buildWorkerCandidate(
+  configPath,
+  realized,
+  commit,
+  candidateMigrationNames,
+) {
+  const candidateOnly = candidateMigrationNames !== undefined;
+  const workerEntry = join(repo, "src/backend/index.ts");
+  const assetsDirectory = join(repo, "dist");
+  if (!existsSync(workerEntry) || !existsSync(assetsDirectory)) {
+    die("the Worker entrypoint and built assets must exist before bundling");
+  }
   const candidateEnv = candidateOnly ? localCandidateEnv() : undefined;
   process.stdout.write(
     `source ${commit} (${git("rev-parse", "--abbrev-ref", "HEAD")})\n`,
@@ -577,130 +622,101 @@ async function deployWorker(candidateOnly = false) {
     `candidate ${bundlePath} sha256 ${bundleDigest.slice(0, 16)}\nassets sha256 ${assetsDigest.slice(0, 16)}\n`,
   );
 
-  if (candidateOnly) {
-    if (git("rev-parse", "HEAD") !== commit)
-      die("the source commit changed during candidate preparation");
-    if (readFileSync(configPath, "utf8") !== realized.source)
-      die("the realized config changed during candidate preparation");
-    if (git("status", "--porcelain"))
-      die("the worktree changed during candidate preparation");
-    if (
-      sha256(readFileSync(bundlePath)) !== bundleDigest ||
-      assetTreeDigest(assetsDirectory) !== assetsDigest
-    )
-      die("the local candidate bundle or assets changed during preparation");
-    process.stdout.write(
-      `${JSON.stringify({ kind: "takos.deploy-candidate@v1", surface: W.surface, target: `cloudflare-worker:${realized.workerName}`, databaseId: realized.databaseId, origin: realized.origin, commit, configSha256: sha256(realized.source), bundlePath, bundleDigest, assetsPath: assetsDirectory, assetsDigest, migrationNames, status: "LOCAL_ONLY" }, null, 2)}\n`,
-    );
-    return;
-  }
-
-  let previous;
-  try {
-    const deployment = JSON.parse(
-      run(WRANGLER, [
-        "deployments",
-        "status",
-        "--json",
-        "--config",
-        configPath,
-      ]),
-    );
-    if (
-      !Array.isArray(deployment?.versions) ||
-      deployment.versions.length !== 1 ||
-      deployment.versions[0]?.percentage !== 100 ||
-      typeof deployment.versions[0]?.version_id !== "string"
-    ) {
-      throw new Error(
-        "active target is not serving one authoritative Worker Version at 100 percent",
-      );
-    }
-    previous = deployment.versions[0].version_id;
-  } catch (error) {
-    die(
-      `cannot read the active Worker deployment through ${CONFIG_ENV}: ${error.message}`,
-    );
-  }
-  process.stdout.write(`previous version ${previous}\n`);
-  const rollbackCommand = `${WRANGLER} versions deploy ${previous}@100% --config ${configPath}`;
-  const prePublishBundleDigest = sha256(readFileSync(bundlePath));
-  const prePublishAssetsDigest = assetTreeDigest(assetsDirectory);
+  if (git("rev-parse", "HEAD") !== commit)
+    die("the source commit changed during candidate preparation");
+  if (readFileSync(configPath, "utf8") !== realized.source)
+    die("the realized config changed during candidate preparation");
+  if (git("status", "--porcelain"))
+    die("the worktree changed during candidate preparation");
   if (
-    prePublishBundleDigest !== bundleDigest ||
-    prePublishAssetsDigest !== assetsDigest
-  ) {
-    die(
-      "the dry-run bundle or asset tree changed before publication; target is untouched",
+    sha256(readFileSync(bundlePath)) !== bundleDigest ||
+    assetTreeDigest(assetsDirectory) !== assetsDigest
+  )
+    die("the local candidate bundle or assets changed during preparation");
+  if (candidateOnly) {
+    process.stdout.write(
+      `${JSON.stringify({ kind: "takos.deploy-candidate@v1", surface: W.surface, target: `cloudflare-worker:${realized.workerName}`, databaseId: realized.databaseId, origin: realized.origin, commit, configSha256: sha256(realized.source), bundlePath, bundleDigest, assetsPath: assetsDirectory, assetsDigest, migrationNames: candidateMigrationNames, status: "LOCAL_ONLY" }, null, 2)}\n`,
     );
   }
-  process.stdout.write(`\n==> publishing ${realized.workerName}\n`);
+  return { bundlePath, bundleDigest, assetsDirectory, assetsDigest };
+}
+
+/** Publishes exactly the built bytes, with no hostname, route or cron. */
+function uploadWorkerCandidate(config, candidate) {
+  const { bundlePath, bundleDigest, assetsDirectory, assetsDigest } = candidate;
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-store-hidden-"));
+  chmodSync(directory, 0o700);
+  const hiddenConfig = join(directory, "wrangler.json");
+  writePrivate(
+    hiddenConfig,
+    JSON.stringify(hiddenStoreConfig(config, bundlePath, assetsDirectory)),
+  );
+  const unchanged = () =>
+    sha256(readFileSync(bundlePath)) === bundleDigest &&
+    assetTreeDigest(assetsDirectory) === assetsDigest;
+  if (!unchanged())
+    die(
+      "the bundle or asset tree changed before publication; target is untouched",
+    );
+  process.stdout.write(`\n==> publishing ${config.name}\n`);
+  let output;
   try {
-    process.stdout.write(
-      run(WRANGLER, [
+    output = run(
+      WRANGLER,
+      [
         "deploy",
         bundlePath,
         "--no-bundle",
         "--assets",
         assetsDirectory,
         "--config",
-        configPath,
-      ]),
+        hiddenConfig,
+      ],
+      { allowFailure: true },
     );
   } catch (error) {
     process.stderr.write(`${error.stdout ?? ""}${error.stderr ?? ""}\n`);
     die(
-      `publication failed after target preparation; reconcile version ${previous} before retrying`,
+      "publication failed; its result is unknown. Read the target before any retry",
     );
   }
+  process.stdout.write(output);
+  const version = /Current Version ID:\s*([0-9a-f-]{36})/iu.exec(output)?.[1];
+  if (!version || !unchanged())
+    die("publication result is unknown. Read the target before any retry");
+  return version;
+}
 
-  let post;
-  let currentVersion;
-  const postPublishBundleDigest = sha256(readFileSync(bundlePath));
-  const postPublishAssetsDigest = assetTreeDigest(assetsDirectory);
-  if (
-    postPublishBundleDigest !== prePublishBundleDigest ||
-    postPublishAssetsDigest !== prePublishAssetsDigest
-  ) {
-    die(
-      "the published bundle or asset tree changed during publication; reconcile the target",
-    );
+function storeDependencies(origin) {
+  return {
+    env: process.env,
+    fetchFn: fetch,
+    now: Date.now,
+    sleep: (milliseconds) => Bun.sleep(milliseconds),
+    stdout: (text) => process.stdout.write(text),
+    probe: () => probeV2(origin),
+    prepare: () => die("this step builds nothing"),
+    upload: () => die("this step uploads nothing"),
+  };
+}
+
+async function exposeWorker({ action, version, confirm }) {
+  const source = readFileSync(configPathFromEnv(), "utf8");
+  const realized = parseRealizedConfig(source);
+  // Closing must work from any checkout. Opening is a release step.
+  if (action === "open") {
+    if (git("status", "--porcelain")) die("opening requires a clean checkout");
+    assertWorkerTargetFence(source, realized);
   }
-  try {
-    const deployment = JSON.parse(
-      run(WRANGLER, [
-        "deployments",
-        "status",
-        "--json",
-        "--config",
-        configPath,
-      ]),
-    );
-    if (
-      !Array.isArray(deployment?.versions) ||
-      deployment.versions.length !== 1 ||
-      deployment.versions[0]?.percentage !== 100 ||
-      typeof deployment.versions[0]?.version_id !== "string"
-    ) {
-      throw new Error(
-        "post-publication target is not serving one Worker Version at 100 percent",
-      );
-    }
-    currentVersion = deployment.versions[0].version_id;
-    if (currentVersion === previous)
-      throw new Error("the active Worker Version did not change");
-    post = await probeV2(realized.origin);
-  } catch (error) {
-    process.stderr.write(`${error.stack ?? error}\n`);
-    process.stdout.write(
-      `${JSON.stringify({ kind: "takos.deploy-result@v1", surface: W.surface, target: `cloudflare-worker:${realized.workerName}`, commit, bundleDigest, assetsDigest, previousVersion: previous, currentVersion, rollbackCommand, postConditions: "FAILED", status: "INDETERMINATE" }, null, 2)}\n`,
-    );
-    die(
-      `v2 post-conditions failed; do not retry blindly; reconcile version ${previous} using the same ${CONFIG_ENV}. If rollback is authorized, use: ${rollbackCommand}`,
-    );
-  }
-  process.stdout.write(
-    `${JSON.stringify({ kind: "takos.deploy-result@v1", surface: W.surface, target: `cloudflare-worker:${realized.workerName}`, commit, bundleDigest, assetsDigest, previousVersion: previous, currentVersion, rollbackCommand, postConditions: "PASSED", status: "PUBLISHED", post }, null, 2)}\n`,
+  await exposeStore(
+    action,
+    version,
+    storeTarget(
+      Bun.TOML.parse(source),
+      requireEnv(process.env, MAINTENANCE_ENV),
+    ),
+    confirm,
+    storeDependencies(realized.configOrigin),
   );
 }
 
@@ -1246,5 +1262,12 @@ if (requestedSurface === STAGING_PATHS.surface) {
 } else if (requestedSurface === STAGING.surface) {
   await deployStagingCode();
 } else {
-  await deployWorker(workerDryRun);
+  try {
+    if (workerDryRun) await deployWorker(true);
+    else if (storeAction.action === "apply")
+      await deployWorker(false, storeAction.confirm);
+    else await exposeWorker(storeAction);
+  } catch (error) {
+    die(error instanceof Error ? error.message : String(error));
+  }
 }
