@@ -3,7 +3,7 @@
  * listing feed (fetched once, reused across routes), and the publisher account.
  * Pages read these signals and call the actions; nothing here renders.
  */
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import type { Locale } from "../../spec/api.ts";
 import type { ListingV2 } from "../../spec/v2/listing.ts";
 import {
@@ -14,7 +14,19 @@ import {
 } from "./lib/aggregate.ts";
 import { reconcileCatalogItems } from "./lib/detail-freshness.ts";
 import { getServers } from "./lib/servers.ts";
-import { fetchAccountConfig, fetchMe, type Me } from "./lib/account-client.ts";
+import {
+  type Account,
+  fetchAccount,
+  fetchAccountConfig,
+  loginUrl,
+  type Me,
+} from "./lib/account-client.ts";
+import {
+  accountStep,
+  claimAutomaticSignIn,
+  tabStorage,
+} from "./lib/account-session.ts";
+import { dropPublishDraft } from "./lib/publish-draft.ts";
 import {
   clearSavedTheme,
   readSavedTheme,
@@ -80,10 +92,18 @@ const freshCatalog = () =>
 const [agg, setAgg] = createSignal<AggregateState>(freshCatalog());
 export { agg };
 
-const [me, setMe] = createSignal<Me | null>(null);
+const [me, setMe] = createSignal<Me | null>(null, {
+  // Asking again must not reload the lists and forms of the same person.
+  equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+});
 const [oidcEnabled, setOidcEnabled] = createSignal(false);
 const [accountLoaded, setAccountLoaded] = createSignal(false);
-export { accountLoaded, me, oidcEnabled, setMe };
+/** This tab showed a person who now has to sign in again. */
+const [signInEnded, setSignInEnded] = createSignal(false);
+export { me, oidcEnabled, setMe, signInEnded };
+/** The person whose account pages may open. Undefined until that is known. */
+export const account = (): Me | null | undefined =>
+  accountLoaded() ? me() : undefined;
 
 export function setLocale(value: Locale): void {
   setLocaleSig(value);
@@ -146,19 +166,83 @@ export async function loadMoreItems(): Promise<void> {
   if (token === reqToken) setAgg({ ...next, locale: localeSig() });
 }
 
-export async function loadAccount(): Promise<void> {
-  try {
-    const config = await fetchAccountConfig();
-    setOidcEnabled(config.oidc);
-    if (!config.oidc) {
-      setMe(null);
-      return;
-    }
-    const who = await fetchMe();
-    setMe(who);
-  } finally {
-    setAccountLoaded(true);
+/** The last person that this tab showed. */
+let person = "";
+/** The account page that waits for the answer. */
+let openingPage: string | null = null;
+let accountToken = 0;
+
+async function askAccount(): Promise<void> {
+  const token = ++accountToken;
+  if (!oidcEnabled()) setOidcEnabled((await fetchAccountConfig()).oidc);
+  const found: Account = oidcEnabled()
+    ? await fetchAccount()
+    : { state: "out", confirm: false };
+  if (token !== accountToken) return;
+  const storage = tabStorage();
+  const step = accountStep(found, {
+    opening: openingPage !== null,
+    person,
+    mayLeave: () => claimAutomaticSignIn(storage, Date.now()),
+  });
+  if (step.do === "keep") return;
+  if (step.do === "restart") {
+    const here = location.pathname + location.search + location.hash;
+    return openingPage === null || openingPage === here
+      ? location.reload()
+      : location.replace(openingPage);
   }
+  if (step.do === "confirm") return location.replace(loginUrl(openingPage!));
+  openingPage = null;
+  if (step.me) {
+    person = step.me.id;
+    dropPublishDraft(storage, person);
+  }
+  batch(() => {
+    setMe(step.me);
+    setSignInEnded(step.ended);
+    setAccountLoaded(true);
+  });
+}
+
+/** The first page asks once who is signed in. An account page already did. */
+export function loadAccount(): void {
+  if (accountToken === 0) void askAccount();
+}
+
+/** Ask again. The session may have ended elsewhere, or with time. */
+export async function refreshAccount(): Promise<void> {
+  if (person && openingPage === null) await askAccount();
+}
+
+/** The browser shows a page again that it had left, as it was. */
+export function restoreAccount(): void {
+  if (person || openingPage !== null) void askAccount();
+}
+
+/**
+ * A page of the account opens. It shows nothing before the session is known to
+ * be confirmed, and may go through the sign-in service for that. Returns what
+ * to call when the visitor leaves the page.
+ */
+export function openAccountPage(page: string): () => void {
+  openingPage = page;
+  setAccountLoaded(false);
+  void askAccount();
+  return () => {
+    if (openingPage === page) openingPage = null;
+  };
+}
+
+/** The person signed out here. */
+export function forgetAccount(): void {
+  accountToken += 1;
+  person = "";
+  dropPublishDraft(tabStorage());
+  batch(() => {
+    setMe(null);
+    setSignInEnded(false);
+  });
 }
 
 /** First server that failed with a real (non-capability) error. */

@@ -4,7 +4,7 @@
  * client may be public (PKCE-only, no secret).
  */
 import type { Env } from "../types.ts";
-import { verifyOidcIdToken } from "./oidc-id-token.ts";
+import { IssuerUnavailableError, verifyOidcIdToken } from "./oidc-id-token.ts";
 
 export interface OidcConfig {
   readonly issuer: string;
@@ -71,6 +71,46 @@ export function buildAuthorizeUrl(
   return url.toString();
 }
 
+/**
+ * Ask whether the issuer serves a path. A browser that is sent to an issuer
+ * that is down, or to a page that it does not have, finds no way back.
+ */
+async function issuerStatus(
+  cfg: OidcConfig,
+  path: string,
+): Promise<number | null> {
+  try {
+    const res = await fetch(endpoint(cfg.issuer, path), {
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+    });
+    await res.body?.cancel();
+    return res.status;
+  } catch {
+    return null;
+  }
+}
+
+export async function issuerAnswers(cfg: OidcConfig): Promise<boolean> {
+  const status = await issuerStatus(cfg, "/.well-known/openid-configuration");
+  return status !== null && status < 500;
+}
+
+/**
+ * The issuer's page that ends its own sign-in of this browser, and leads back to
+ * this Store. Null when it has none or does not answer: other issuers need not
+ * have one.
+ */
+export async function issuerSignOutUrl(
+  cfg: OidcConfig,
+  origin: string,
+): Promise<string | null> {
+  if ((await issuerStatus(cfg, "/sign-out")) !== 200) return null;
+  const url = new URL(endpoint(cfg.issuer, "/sign-out"));
+  url.searchParams.set("return", origin);
+  return url.toString();
+}
+
 export interface ExchangedIdentity {
   readonly sub: string;
   readonly name?: string;
@@ -96,22 +136,23 @@ export async function exchangeAndVerify(
   });
   if (cfg.clientSecret) form.set("client_secret", cfg.clientSecret);
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 10_000);
-  let token: { id_token?: string };
+  let refused: number | undefined;
+  let token: { id_token?: string } | null = null;
   try {
     const res = await fetch(endpoint(cfg.issuer, "/oauth/token"), {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: form.toString(),
-      signal: ctrl.signal,
+      signal: AbortSignal.timeout(10_000),
     });
-    if (!res.ok) throw new Error(`token exchange failed: ${res.status}`);
-    token = (await res.json()) as { id_token?: string };
-  } finally {
-    clearTimeout(timer);
+    if (res.status >= 400 && res.status < 500) refused = res.status;
+    else if (res.ok) token = (await res.json()) as { id_token?: string } | null;
+    else throw new Error(`token exchange failed: ${res.status}`);
+  } catch (error) {
+    throw new IssuerUnavailableError("token exchange failed", { cause: error });
   }
-  if (!token.id_token) throw new Error("token response missing id_token");
+  if (refused) throw new Error(`token exchange refused: ${refused}`);
+  if (!token?.id_token) throw new Error("token response missing id_token");
 
   const claims = await verifyOidcIdToken(token.id_token, {
     issuer: cfg.issuer,

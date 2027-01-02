@@ -4,19 +4,27 @@ import {
   createSignal,
   For,
   Show,
+  untrack,
   type Component,
 } from "solid-js";
 import { A, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import {
-  accountLoaded,
+  account,
   invalidateListings,
   locale,
-  me,
   oidcEnabled,
+  refreshAccount,
   setMe,
+  signInEnded,
 } from "../appstate.ts";
 import { pick, t, tagLabel } from "../lib/i18n.ts";
 import { loginUrl, setHandle } from "../lib/account-client.ts";
+import { tabStorage } from "../lib/account-session.ts";
+import {
+  keepPublishDraft,
+  takePublishDraft,
+  type PublishDraft,
+} from "../lib/publish-draft.ts";
 import {
   bodyFromListing,
   createListing,
@@ -116,11 +124,15 @@ export const PublishPage: Component = () => {
     setHandleBusy(true);
     try {
       const r = await setHandle(handleDraft().trim());
-      if (r.ok) setMe(r.me);
-      else
-        setHandleErrState(
-          r.message === "Network error" ? "network" : { server: r.message },
-        );
+      if (r.ok) {
+        setMe(r.me);
+        return;
+      }
+      await refreshAccount();
+      if (!account()) return;
+      setHandleErrState(
+        r.message === "Network error" ? "network" : { server: r.message },
+      );
     } finally {
       setHandleBusy(false);
     }
@@ -237,19 +249,23 @@ export const PublishPage: Component = () => {
   // Install UX remains outside Store. A repository may propose it to Takosumi
   // through `.well-known/takosumi.json`, which Store never reads or edits.
   const [editListing, { refetch: refetchEdit }] = createResource(
-    () => (me() && editId() ? ([me()!.id, editId()] as const) : null),
+    () => {
+      const who = account();
+      return who && editId() ? ([who.id, editId()] as const) : null;
+    },
     async ([, id]): Promise<ListingV2 | null> => {
       const mine = await listMine();
       return mine.find((item) => item.id === id) ?? null;
     },
   );
-  const editLoading = () => Boolean(editId() && me() && editListing.loading);
+  const editLoading = () =>
+    Boolean(editId() && account() && editListing.loading);
   const editError = () =>
-    Boolean(editId() && me() && !editListing.loading && editListing.error);
+    Boolean(editId() && account() && !editListing.loading && editListing.error);
   const editNotFound = () =>
     Boolean(
       editId() &&
-      me() &&
+      account() &&
       !editListing.loading &&
       !editListing.error &&
       !editListing(),
@@ -261,7 +277,7 @@ export const PublishPage: Component = () => {
       : t("publishApp", locale());
     setPageTitle(
       `${heading} - ${t("appName", locale())}`,
-      !accountLoaded() || editLoading(),
+      account() === undefined || editLoading(),
     );
   });
 
@@ -324,6 +340,58 @@ export const PublishPage: Component = () => {
         nextName.split,
       ),
     );
+  });
+
+  // Signing in again leaves this page. What was typed waits in this tab, and
+  // only the person who typed it gets it back.
+  let typedBy = "";
+  const restoreDraft = (draft: PublishDraft) => {
+    prefilledFor = editId() || null;
+    setHandleDraft(draft.handle);
+    setGit(draft.git);
+    setIconUrl(draft.iconUrl);
+    setSlug(draft.slug);
+    setTags([...draft.tags]);
+    setTagDraft(draft.tagDraft);
+    setNameDraft(draft.name);
+    setDescDraft(draft.description);
+    setAdvOpen(
+      Boolean(
+        draft.slug ||
+        draft.tags.length > 0 ||
+        draft.tagDraft ||
+        draft.name.split ||
+        draft.description.ja ||
+        draft.description.en,
+      ),
+    );
+  };
+  createEffect(() => {
+    const who = account();
+    const ended = signInEnded();
+    untrack(() => {
+      const edit = editId();
+      if (who) {
+        typedBy = who.id;
+        const draft = takePublishDraft(tabStorage(), typedBy, edit);
+        if (draft) restoreDraft(draft);
+      } else if (ended && typedBy && prefilledFor === (edit || null)) {
+        keepPublishDraft(tabStorage(), {
+          person: typedBy,
+          edit,
+          draft: {
+            handle: handleDraft(),
+            git: git(),
+            iconUrl: iconUrl(),
+            slug: slug(),
+            tags: tags(),
+            tagDraft: tagDraft(),
+            name: nameDraft(),
+            description: descDraft(),
+          },
+        });
+      }
+    });
   });
 
   // Free-form tag chips. Mirrors the server normalizer (lowercase ASCII slug, ≤8)
@@ -457,7 +525,13 @@ export const PublishPage: Component = () => {
           replace: true,
         });
       }
-    } else if (res.status === 429) {
+      return;
+    }
+    if (res.status === 401) {
+      await refreshAccount();
+      if (!account()) return;
+    }
+    if (res.status === 429) {
       setQuotaErr(true);
     } else if (res.status === 0) {
       setNetworkErr(true);
@@ -474,9 +548,9 @@ export const PublishPage: Component = () => {
           {editId() ? t("editApp", locale()) : t("publishApp", locale())}
         </h1>
 
-        <Show when={accountLoaded()} fallback={<PublishSkeleton />}>
+        <Show when={account() !== undefined} fallback={<PublishSkeleton />}>
           <Show
-            when={me()}
+            when={account()}
             fallback={
               <div class="notice">
                 <Show
@@ -487,7 +561,11 @@ export const PublishPage: Component = () => {
                     </p>
                   }
                 >
-                  <p class="notice-text">{t("signInToPublish", locale())}</p>
+                  <p class="notice-text">
+                    {signInEnded()
+                      ? t("signInAgainToPublish", locale())
+                      : t("signInToPublish", locale())}
+                  </p>
                   <a
                     class="btn btn-primary"
                     href={loginUrl(route.pathname + route.search)}

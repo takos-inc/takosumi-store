@@ -18,6 +18,9 @@ import { NotFoundPage } from "./pages/NotFoundPage.tsx";
 import {
   loadAccount,
   locale,
+  openAccountPage,
+  refreshAccount,
+  restoreAccount,
   syncSystemTheme,
   theme,
   themeOverride,
@@ -36,6 +39,14 @@ const PublishPage = lazy(async () => ({
 const ManagePage = lazy(async () => ({
   default: (await import("./pages/ManagePage.tsx")).ManagePage,
 }));
+
+const accountPage =
+  (Page: Component): Component =>
+  () => {
+    const route = useLocation();
+    onCleanup(openAccountPage(route.pathname + route.search + route.hash));
+    return <Page />;
+  };
 
 const Layout: ParentComponent = (props) => {
   const location = useLocation();
@@ -67,7 +78,20 @@ const Layout: ParentComponent = (props) => {
   });
 
   onMount(() => {
-    void loadAccount();
+    loadAccount();
+    // The session may have ended while this page was out of sight.
+    const onReturn = () => {
+      if (!document.hidden) void refreshAccount();
+    };
+    const onRestore = (e: PageTransitionEvent) => {
+      if (e.persisted) restoreAccount();
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("pageshow", onRestore);
+    onCleanup(() => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("pageshow", onRestore);
+    });
     if (
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function"
@@ -104,6 +128,7 @@ const Layout: ParentComponent = (props) => {
         cancelFocus?.();
         cancelFocus = focusMainAfterNavigation();
         routeAnnouncer.beginNavigation();
+        void refreshAccount();
       },
       { defer: true },
     ),
@@ -127,8 +152,8 @@ const Layout: ParentComponent = (props) => {
 const App: Component = () => (
   <Router root={Layout}>
     <Route path="/" component={HomePage} />
-    <Route path="/publish" component={PublishPage} />
-    <Route path="/manage" component={ManagePage} />
+    <Route path="/publish" component={accountPage(PublishPage)} />
+    <Route path="/manage" component={accountPage(ManagePage)} />
     <Route path="/:scope/:slug" component={AppDetailPage} />
     <Route path="/:scope" component={ScopePage} />
     <Route path="*" component={NotFoundPage} />

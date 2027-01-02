@@ -10,11 +10,11 @@ import {
 } from "solid-js";
 import { A, useLocation, useNavigate } from "@solidjs/router";
 import {
+  forgetAccount,
   locale,
   me,
   oidcEnabled,
   setLocale,
-  setMe,
   setThemePreference,
   themePreference,
 } from "../appstate.ts";
@@ -133,6 +133,7 @@ export const TopBar: Component = () => {
   const themeMenuId = createUniqueId();
   const [loggingOut, setLoggingOut] = createSignal(false);
   const [logoutFailed, setLogoutFailed] = createSignal(false);
+  const [signInRemains, setSignInRemains] = createSignal(false);
   const [themeMenuOpen, setThemeMenuOpen] = createSignal(false);
   let logoutErrTimer: ReturnType<typeof setTimeout> | undefined;
   let themeWrapRef: HTMLDivElement | undefined;
@@ -212,10 +213,16 @@ export const TopBar: Component = () => {
     setLogoutFailed(false);
     setLoggingOut(true);
     try {
-      const ok = await logout();
-      if (ok) {
-        setMe(null);
-        navigate("/");
+      const done = await logout();
+      if (done) {
+        forgetAccount();
+        // The service that signed the person in also ends its own sign-in.
+        if (done.signOutUrl) {
+          window.location.assign(done.signOutUrl);
+        } else {
+          navigate("/");
+          setSignInRemains(true);
+        }
       } else {
         setLogoutFailed(true);
         logoutErrTimer = setTimeout(() => {
@@ -403,6 +410,11 @@ export const TopBar: Component = () => {
       <Show when={logoutFailed()}>
         <div class="topbar-error" role="alert">
           <div class="topbar-error-inner">{t("actionFailed", locale())}</div>
+        </div>
+      </Show>
+      <Show when={signInRemains()}>
+        <div class="topbar-error" role="alert">
+          <div class="topbar-error-inner">{t("signInRemains", locale())}</div>
         </div>
       </Show>
     </header>
