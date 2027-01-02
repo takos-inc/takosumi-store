@@ -621,6 +621,99 @@ describe("publish routes", () => {
     ).toBe(201);
   });
 
+  test("another publisher's hidden listing answers exactly like one that does not exist", async () => {
+    const alice = await login(db, { handle: "alice" });
+    const bob = await login(db, { handle: "bob" });
+    const created = await jreq(pub, "/publish/v2/listings", {
+      cookie: alice.cookie,
+      body: bodyV2(),
+    });
+    expect(created.status).toBe(201);
+    const id = (await created.json()).listing.id as string;
+
+    const routes = [
+      ["PATCH", "/publish/v2/listings/", "", bodyV2()],
+      ["DELETE", "/publish/v2/listings/", "", undefined],
+      ["DELETE", "/publish/v2/listings/", "?hard=true", undefined],
+      ["POST", "/publish/v2/listings/", "/status", { status: "visible" }],
+      ["PATCH", "/publish/listings/", "", body()],
+      ["DELETE", "/publish/listings/", "", undefined],
+      ["DELETE", "/publish/listings/", "?hard=true", undefined],
+      ["POST", "/publish/listings/", "/status", { status: "visible" }],
+    ] as const;
+    const answers = async (target: string) => {
+      const all = [];
+      for (const [method, prefix, suffix, payload] of routes) {
+        const response = await jreq(pub, `${prefix}${target}${suffix}`, {
+          method,
+          cookie: bob.cookie,
+          body: payload,
+        });
+        const { error } = await response.json();
+        expect(typeof error.requestId).toBe("string");
+        const headers = [...response.headers.keys()].sort();
+        all.push({
+          status: response.status,
+          headers,
+          error: { ...error, requestId: "" },
+        });
+      }
+      return all;
+    };
+
+    const missing = await answers("alice/no-such-listing");
+    for (const answer of missing) {
+      expect(answer.status).toBe(404);
+      expect(answer.error.code).toBe("not_found");
+    }
+    const row = async () =>
+      (await db.select().from(listings).where(eq(listings.id, id)))[0];
+
+    // An official listing has no publisher at all.
+    for (const publisherId of [alice.publisherId, null]) {
+      for (const status of [
+        "hidden",
+        "hidden_in_development",
+        "moderated_hidden",
+        "moderated_hidden_in_development",
+      ]) {
+        await db
+          .update(listings)
+          .set({ status, publisherId })
+          .where(eq(listings.id, id));
+        const before = await row();
+        expect(await answers(id)).toEqual(missing);
+        expect(await row()).toEqual(before);
+      }
+      // Everybody can read these, so the refusal may say why.
+      for (const status of ["visible", "in_development"]) {
+        await db
+          .update(listings)
+          .set({ status, publisherId })
+          .where(eq(listings.id, id));
+        const before = await row();
+        for (const answer of await answers(id)) {
+          expect(answer.status).toBe(403);
+          expect(answer.error.code).toBe("permission_denied");
+        }
+        expect(await row()).toEqual(before);
+      }
+    }
+
+    // The owner still reaches a listing that is hidden.
+    await db
+      .update(listings)
+      .set({ status: "hidden", publisherId: alice.publisherId })
+      .where(eq(listings.id, id));
+    for (const path of ["/publish/v2/listings/", "/publish/listings/"]) {
+      const shown = await jreq(pub, `${path}${id}/status`, {
+        cookie: alice.cookie,
+        body: { status: "hidden" },
+      });
+      expect(shown.status).toBe(200);
+    }
+  });
+
   test("publish routes refuse reserved handles and foreign-owned scopes as defense in depth", async () => {
     const squatter = await login(db, { handle: "squatter-temp" });
     await db
