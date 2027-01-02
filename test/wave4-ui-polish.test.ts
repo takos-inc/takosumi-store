@@ -10,8 +10,8 @@ import {
 } from "../web/src/lib/theme.ts";
 import { renderMarkdown } from "../web/src/lib/markdown.ts";
 import {
+  fetchAccount,
   fetchAccountConfig,
-  fetchMe,
   logout,
   setHandle,
 } from "../web/src/lib/account-client.ts";
@@ -150,8 +150,8 @@ describe("account-client network resilience", () => {
       oidc: false,
       providerName: "Takosumi Accounts",
     });
-    expect(await fetchMe()).toBeNull();
-    expect(await logout()).toBe(false);
+    expect(await fetchAccount()).toEqual({ state: "unknown" });
+    expect(await logout()).toBeNull();
     expect(await setHandle("alice")).toEqual({
       ok: false,
       message: "Network error",

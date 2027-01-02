@@ -7,10 +7,14 @@ import {
   originOf,
   type DbResolver,
 } from "../lib/db-context.ts";
+import { accountNotice } from "../lib/account-notice.ts";
+import { IssuerUnavailableError } from "../lib/oidc-id-token.ts";
 import {
   buildAuthorizeUrl,
   exchangeAndVerify,
   getOidcConfig,
+  issuerAnswers,
+  issuerSignOutUrl,
   pkceChallenge,
   randomToken,
 } from "../lib/oidc.ts";
@@ -27,12 +31,13 @@ import {
 import {
   buildSessionCookie,
   clearSessionCookies,
+  confirmSession,
   createSession,
   deleteSession,
   parseSessionCookie,
 } from "../lib/session.ts";
 import {
-  currentPublisher,
+  currentSession,
   effectivePublisherRole,
   isModeratorSub,
   requirePublisher,
@@ -71,13 +76,15 @@ export function createAccountRoutes(
   app.get("/account/login", async (c: TcsContext) => {
     const cfg = getOidcConfig(c.env);
     if (!cfg) return jsonError(c, 404, "not_found", "login is not configured");
+    const returnTo = sanitizeLoginReturn(c.req.query("return"));
+    if (!(await issuerAnswers(cfg)))
+      return accountNotice(c, "unavailable", returnTo);
     const state = randomToken();
     const verifier = randomToken(48);
     const nonce = randomToken();
     const browserBinding = randomToken();
     const challenge = await pkceChallenge(verifier);
     const redirectUri = `${originOf(c)}/account/callback`;
-    const returnTo = sanitizeLoginReturn(c.req.query("return"));
     const browserBindingHash = await pkceChallenge(browserBinding);
     const stored: OidcState = {
       version: 1,
@@ -109,25 +116,24 @@ export function createAccountRoutes(
     const code = c.req.query("code");
     const state = c.req.query("state");
     if (!state || !validOidcStateId(state)) {
-      return jsonError(c, 400, "invalid_argument", "missing code/state");
+      return accountNotice(c, "incomplete", "/", "missing code/state");
     }
     const secure = isSecureRequest(c);
     const clearedBinding = bindingCookie(state, "", secure);
     c.header("Set-Cookie", clearedBinding, { append: true });
-    const reject = (status: 400 | 401, message: string) => {
-      // jsonError returns a standalone Response, without Hono's prepared
+    const reject = (
+      kind: Parameters<typeof accountNotice>[1],
+      message?: string,
+      returnTo = "/",
+    ) => {
+      // accountNotice returns a standalone Response, without Hono's prepared
       // headers. Attach cleanup to that actual failure response as well.
-      const response = jsonError(
-        c,
-        status,
-        status === 401 ? "unauthenticated" : "invalid_argument",
-        message,
-      );
+      const response = accountNotice(c, kind, returnTo, message);
       response.headers.append("Set-Cookie", clearedBinding);
       return response;
     };
     if (!code) {
-      return reject(400, "missing code/state");
+      return reject("incomplete", "missing code/state");
     }
     const browserBinding = readBrowserBinding(
       c.req.header("cookie"),
@@ -135,7 +141,7 @@ export function createAccountRoutes(
       secure,
     );
     if (!browserBinding) {
-      return reject(400, "invalid browser state");
+      return reject("incomplete", "invalid browser state");
     }
     const raw = await c.env.KV.get(`oidc_state:${state}`);
     const stored = readOidcState(raw, Date.now());
@@ -147,14 +153,15 @@ export function createAccountRoutes(
       )) ||
       stored.expiresAt <= Date.now()
     ) {
-      return reject(400, "invalid or expired state");
+      return reject("incomplete", "invalid or expired state");
     }
     // Keep the existing KV consume-before-exchange ordering. KV get/delete is
     // not a globally atomic compare-and-consume operation.
     await c.env.KV.delete(`oidc_state:${state}`);
     if (stored.expiresAt <= Date.now())
-      return reject(400, "invalid or expired state");
-    const { verifier, nonce, returnTo } = stored;
+      return reject("incomplete", "invalid or expired state");
+    const { verifier, nonce } = stored;
+    const returnTo = sanitizeLoginReturn(stored.returnTo);
     const redirectUri = `${originOf(c)}/account/callback`;
     let identity;
     try {
@@ -164,17 +171,32 @@ export function createAccountRoutes(
         codeVerifier: verifier,
         expectedNonce: nonce,
       });
-    } catch {
-      return reject(401, "login failed");
-    }
-
-    if (
-      !(await isPublisherAllowedForOrigin(c.env, originOf(c), identity.sub))
-    ) {
-      return reject(401, "login failed");
+    } catch (error) {
+      return reject(
+        error instanceof IssuerUnavailableError ? "unavailable" : "refused",
+        undefined,
+        returnTo,
+      );
     }
 
     const db = resolveDb(c);
+    const salt = sessionSalt(c);
+    const earlier = parseSessionCookie(c.req.header("cookie") ?? null, {
+      secure,
+    });
+    if (
+      !(await isPublisherAllowedForOrigin(c.env, originOf(c), identity.sub))
+    ) {
+      const response = reject("refused", undefined, returnTo);
+      // Whoever used this browser before is no longer the one who uses it.
+      if (earlier) {
+        await deleteSession(db, { token: earlier, salt });
+        for (const cookie of clearSessionCookies({ secure }))
+          response.headers.append("Set-Cookie", cookie);
+      }
+      return response;
+    }
+
     const now = new Date();
     const publisher = await upsertPublisherBySub(db, {
       id: `pub-${crypto.randomUUID()}`,
@@ -184,26 +206,38 @@ export function createAccountRoutes(
       now,
       isModerator: isModeratorSub(c.env, identity.sub),
     });
-    const token = randomToken();
-    await createSession(db, {
-      publisherId: publisher.id,
-      token,
-      salt: sessionSalt(c),
-      now,
-    });
-    c.header(
-      "Set-Cookie",
-      buildSessionCookie(token, { secure: isSecureRequest(c) }),
-      { append: true },
-    );
-    return c.redirect(sanitizeLoginReturn(returnTo), 302);
+    const publisherId = publisher.id;
+    if (
+      !earlier ||
+      !(await confirmSession(db, { publisherId, token: earlier, salt, now }))
+    ) {
+      // Another person signed in, or the earlier session has ended.
+      if (earlier) await deleteSession(db, { token: earlier, salt });
+      const token = randomToken();
+      await createSession(db, { publisherId, token, salt, now });
+      c.header("Set-Cookie", buildSessionCookie(token, { secure }), {
+        append: true,
+      });
+    }
+    return c.redirect(returnTo, 302);
   });
 
   app.get("/account/me", async (c: TcsContext) => {
-    const publisher = await currentPublisher(c, resolveDb(c));
-    if (!publisher)
-      return jsonError(c, 401, "unauthenticated", "not signed in");
-    return c.json({ publisher: publicPublisher(publisher, c.env) });
+    const session = await currentSession(c, resolveDb(c));
+    if (!session) return jsonError(c, 401, "unauthenticated", "not signed in");
+    // `confirm` tells a page of the account to go through /account/login first.
+    if (session.refused)
+      return jsonError(
+        c,
+        401,
+        "unauthenticated",
+        "the sign-in must be confirmed again",
+        { confirm: true },
+      );
+    return c.json({
+      publisher: publicPublisher(session.publisher, c.env),
+      confirm: session.pageMustConfirm,
+    });
   });
 
   app.post("/account/handle", async (c: TcsContext) => {
@@ -253,7 +287,12 @@ export function createAccountRoutes(
     for (const cookie of clearSessionCookies({ secure })) {
       c.header("Set-Cookie", cookie, { append: true });
     }
-    return c.json({ ok: true });
+    // The issuer keeps its own sign-in, and only its own page can end that.
+    const cfg = getOidcConfig(c.env);
+    return c.json({
+      ok: true,
+      signOutUrl: cfg ? await issuerSignOutUrl(cfg, originOf(c)) : null,
+    });
   });
 
   return app;

@@ -14,8 +14,9 @@ import {
 import {
   buildSessionCookie,
   clearSessionCookies,
+  confirmSession,
   createSession,
-  lookupSessionPublisherId,
+  lookupSession,
   parseSessionCookie,
   pruneExpiredSessions,
   SESSION_IDLE_TTL_MS,
@@ -107,7 +108,7 @@ describe("session cookie prefix and idle/absolute TTL hardening", () => {
       now: start,
     });
     expect(
-      await lookupSessionPublisherId(db, {
+      await lookupSession(db, {
         token: "idle-tok",
         salt: TEST_SALT,
         now: new Date(start.getTime() + SESSION_IDLE_TTL_MS + 1000),
@@ -121,54 +122,37 @@ describe("session cookie prefix and idle/absolute TTL hardening", () => {
       salt: TEST_SALT,
       now: start,
     });
-    const day5 = new Date(start.getTime() + 5 * 24 * 60 * 60 * 1000);
-    expect(
-      await lookupSessionPublisherId(db, {
-        token: "active-tok",
-        salt: TEST_SALT,
-        now: day5,
-      }),
-    ).toBe(pub.id);
-
-    const day10 = new Date(start.getTime() + 10 * 24 * 60 * 60 * 1000);
-    expect(
-      await lookupSessionPublisherId(db, {
-        token: "active-tok",
-        salt: TEST_SALT,
-        now: day10,
-      }),
-    ).toBe(pub.id);
-
-    const day16 = new Date(start.getTime() + 16 * 24 * 60 * 60 * 1000);
-    expect(
-      await lookupSessionPublisherId(db, {
-        token: "active-tok",
-        salt: TEST_SALT,
-        now: day16,
-      }),
-    ).toBe(pub.id);
-
-    const day22 = new Date(start.getTime() + 22 * 24 * 60 * 60 * 1000);
-    expect(
-      await lookupSessionPublisherId(db, {
-        token: "active-tok",
-        salt: TEST_SALT,
-        now: day22,
-      }),
-    ).toBe(pub.id);
-
-    const day28 = new Date(start.getTime() + 28 * 24 * 60 * 60 * 1000);
-    expect(
-      await lookupSessionPublisherId(db, {
-        token: "active-tok",
-        salt: TEST_SALT,
-        now: day28,
-      }),
-    ).toBe(pub.id);
+    for (const day of [5, 10, 16, 22, 28]) {
+      const now = new Date(start.getTime() + day * 24 * 60 * 60 * 1000);
+      expect(
+        await lookupSession(db, {
+          token: "active-tok",
+          salt: TEST_SALT,
+          now,
+        }),
+      ).toMatchObject({ publisherId: pub.id });
+      // Only a confirmed sign-in is activity, and using a session is not one.
+      expect(
+        await confirmSession(db, {
+          publisherId: pub.id,
+          token: "active-tok",
+          salt: TEST_SALT,
+          now,
+        }),
+      ).toBe(true);
+    }
 
     const pastMax = new Date(start.getTime() + SESSION_TTL_MS + 1000);
     expect(
-      await lookupSessionPublisherId(db, {
+      await confirmSession(db, {
+        publisherId: pub.id,
+        token: "active-tok",
+        salt: TEST_SALT,
+        now: pastMax,
+      }),
+    ).toBe(false);
+    expect(
+      await lookupSession(db, {
         token: "active-tok",
         salt: TEST_SALT,
         now: pastMax,
@@ -496,12 +480,12 @@ describe("scheduled cron garbage collection and wrangler config", () => {
     const remainingSessions = await db.select().from(sessions);
     expect(remainingSessions).toHaveLength(1);
     expect(
-      await lookupSessionPublisherId(db, {
+      await lookupSession(db, {
         token: "fresh-session",
         salt: TEST_SALT,
         now: base,
       }),
-    ).toBe(pub.id);
+    ).toMatchObject({ publisherId: pub.id });
 
     const remainingBuckets = await db.all<{ count: number }>(
       sql`SELECT count(*) AS count FROM report_rate_limits`,

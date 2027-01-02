@@ -10,11 +10,12 @@ import {
 } from "solid-js";
 import { A } from "@solidjs/router";
 import {
-  accountLoaded,
+  account,
   invalidateListings,
   locale,
-  me,
   oidcEnabled,
+  refreshAccount,
+  signInEnded,
 } from "../appstate.ts";
 import { pick, t, type StringKey } from "../lib/i18n.ts";
 import { loginUrl } from "../lib/account-client.ts";
@@ -55,8 +56,8 @@ const ManageSkeleton: Component = () => (
 
 export const ManagePage: Component = () => {
   const [items, { mutate, refetch }] = createResource<OwnedListing[], unknown>(
-    me,
-    async (who) => (who ? await listMine() : []),
+    account,
+    async () => await listMine(),
   );
   const [busyActions, setBusyActions] = createSignal<
     ReadonlyMap<string, ManageActionKind>
@@ -162,6 +163,7 @@ export const ManagePage: Component = () => {
       announce(`${label}: ${t(successKey, locale())}`);
     } else {
       setErrId(l.id);
+      await refreshAccount();
     }
     // Disabling a focused button drops focus to <body> in browsers, and
     // background refetch reconciliation can reorder rows; restore focus once
@@ -236,9 +238,9 @@ export const ManagePage: Component = () => {
           </Show>
         </div>
 
-        <Show when={accountLoaded()} fallback={<ManageSkeleton />}>
+        <Show when={account() !== undefined} fallback={<ManageSkeleton />}>
           <Show
-            when={me()}
+            when={account()}
             fallback={
               <div class="notice">
                 <Show
@@ -247,7 +249,16 @@ export const ManagePage: Component = () => {
                     <p class="muted notice-text">{t("readOnly", locale())}</p>
                   }
                 >
-                  <p class="notice-text">{t("signInToManage", locale())}</p>
+                  <Show when={errId()}>
+                    <p class="field-error" role="alert">
+                      {t("actionFailed", locale())}
+                    </p>
+                  </Show>
+                  <p class="notice-text">
+                    {signInEnded()
+                      ? t("signInAgainToManage", locale())
+                      : t("signInToManage", locale())}
+                  </p>
                   <a
                     class="btn btn-primary"
                     href={loginUrl("/manage")}

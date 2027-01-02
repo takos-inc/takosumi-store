@@ -33,6 +33,9 @@ function b64urlToJson<T>(segment: string): T {
   return JSON.parse(new TextDecoder().decode(b64urlToBytes(segment))) as T;
 }
 
+/** The issuer gave no usable answer, so nothing is known about this sign-in. */
+export class IssuerUnavailableError extends Error {}
+
 async function fetchJwks(jwksUrl: string): Promise<Jwk[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
@@ -45,6 +48,8 @@ async function fetchJwks(jwksUrl: string): Promise<Jwk[]> {
     const body = (await res.json()) as { keys?: Jwk[] };
     if (!Array.isArray(body.keys)) throw new Error("JWKS missing keys array");
     return body.keys;
+  } catch (error) {
+    throw new IssuerUnavailableError("JWKS unavailable", { cause: error });
   } finally {
     clearTimeout(timer);
   }

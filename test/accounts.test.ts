@@ -18,7 +18,7 @@ import {
   createSession,
   deleteSession,
   hashToken,
-  lookupSessionPublisherId,
+  lookupSession,
   parseSessionCookie,
 } from "../src/backend/lib/session.ts";
 
@@ -67,18 +67,18 @@ describe("publishers + sessions", () => {
       now,
     });
     expect(
-      await lookupSessionPublisherId(db, {
+      await lookupSession(db, {
         token: "tok",
         salt: TEST_SALT,
         now,
       }),
-    ).toBe(p.id);
+    ).toEqual({ publisherId: p.id, confirmedAt: now.getTime() });
     expect(await hashToken("tok", TEST_SALT)).toBe(
       await hashToken("tok", TEST_SALT),
     );
     await deleteSession(db, { token: "tok", salt: TEST_SALT });
     expect(
-      await lookupSessionPublisherId(db, {
+      await lookupSession(db, {
         token: "tok",
         salt: TEST_SALT,
         now,

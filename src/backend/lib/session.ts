@@ -6,7 +6,11 @@ export const SESSION_COOKIE = "tcs_session";
 export const HOST_SESSION_COOKIE = "__Host-tcs_session";
 export const SESSION_IDLE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const SESSION_REFRESH_THRESHOLD_MS = 60 * 60 * 1000;
+// The sign-in service may have signed this browser out. A page of the account
+// asks it again after five minutes. Forms and programs cannot be led there, so
+// they have thirty.
+export const PAGE_CONFIRMATION_MS = 5 * 60 * 1000;
+export const SESSION_CONFIRMATION_MS = 30 * 60 * 1000;
 
 export function sessionCookieName(secure: boolean): string {
   return secure ? HOST_SESSION_COOKIE : SESSION_COOKIE;
@@ -42,49 +46,66 @@ export async function createSession(
   });
 }
 
-export async function lookupSessionPublisherId(
+/**
+ * A session ends seven days after the sign-in service last confirmed it, and
+ * thirty days after it began. So `expires_at` also says when that confirmation
+ * was. Only `createSession` and `confirmSession` may set it.
+ */
+export async function lookupSession(
   db: StoreDb,
   input: { token: string; salt: string; now: Date },
-): Promise<string | null> {
+): Promise<{ publisherId: string; confirmedAt: number } | null> {
   const id = await hashToken(input.token, input.salt);
-  const nowMs = input.now.getTime();
-  const nowIso = input.now.toISOString();
   const rows = (await db
     .select({
       publisherId: sessions.publisherId,
-      createdAt: sessions.createdAt,
       expiresAt: sessions.expiresAt,
     })
     .from(sessions)
-    .where(and(eq(sessions.id, id), gt(sessions.expiresAt, nowIso)))
-    .limit(1)) as {
-    publisherId: string;
-    createdAt: string;
-    expiresAt: string;
-  }[];
-  const row = rows[0];
-  if (!row) return null;
+    .where(and(eq(sessions.id, id), notEnded(input.now)))
+    .limit(1)) as { publisherId: string; expiresAt: string }[];
+  const confirmedAt =
+    Date.parse(rows[0]?.expiresAt ?? "") - SESSION_IDLE_TTL_MS;
+  return rows[0] && Number.isFinite(confirmedAt)
+    ? { publisherId: rows[0].publisherId, confirmedAt }
+    : null;
+}
 
-  const createdAtMs = Date.parse(row.createdAt);
-  const expiresAtMs = Date.parse(row.expiresAt);
-  if (!Number.isFinite(createdAtMs) || !Number.isFinite(expiresAtMs)) {
-    return null;
-  }
-  const maxExpiresMs = createdAtMs + SESSION_TTL_MS;
-  if (nowMs >= expiresAtMs || nowMs >= maxExpiresMs) {
-    return null;
-  }
+/**
+ * The same person signed in again in this browser. The session goes on with its
+ * token, and its last day does not move. Returns false when the session is
+ * another person's or has ended.
+ */
+export async function confirmSession(
+  db: StoreDb,
+  input: { publisherId: string; token: string; salt: string; now: Date },
+): Promise<boolean> {
+  const confirmed = await db
+    .update(sessions)
+    .set({
+      expiresAt: new Date(
+        input.now.getTime() + SESSION_IDLE_TTL_MS,
+      ).toISOString(),
+    })
+    .where(
+      and(
+        eq(sessions.id, await hashToken(input.token, input.salt)),
+        eq(sessions.publisherId, input.publisherId),
+        notEnded(input.now),
+      ),
+    )
+    .returning({ id: sessions.id });
+  return confirmed.length === 1;
+}
 
-  // Slide the 7-day idle window forward while respecting the 30-day absolute cap.
-  const targetExpiresMs = Math.min(nowMs + SESSION_IDLE_TTL_MS, maxExpiresMs);
-  if (targetExpiresMs - expiresAtMs >= SESSION_REFRESH_THRESHOLD_MS) {
-    await db
-      .update(sessions)
-      .set({ expiresAt: new Date(targetExpiresMs).toISOString() })
-      .where(and(eq(sessions.id, id), eq(sessions.expiresAt, row.expiresAt)));
-  }
-
-  return row.publisherId;
+function notEnded(now: Date) {
+  return and(
+    gt(sessions.expiresAt, now.toISOString()),
+    gt(
+      sessions.createdAt,
+      new Date(now.getTime() - SESSION_TTL_MS).toISOString(),
+    ),
+  );
 }
 
 export async function deleteSession(

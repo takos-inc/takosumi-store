@@ -151,6 +151,10 @@ const S = {
   servers: { ja: "ストアサーバー", en: "Store servers" },
   signIn: { ja: "ログイン", en: "Sign in" },
   signOut: { ja: "ログアウト", en: "Sign out" },
+  signInRemains: {
+    ja: "このストアからログアウトしました。ログインに使うサービスには、まだログインしたままの場合があります。",
+    en: "You are signed out of this store. You may still be signed in to the service that you sign in with.",
+  },
   publish: { ja: "公開", en: "Publish" },
   publishApp: { ja: "リポジトリを共有", en: "Share repository" },
   publishAction: { ja: "共有する", en: "Share" },
@@ -392,6 +396,14 @@ const S = {
   signInToPublish: {
     ja: "リポジトリを共有するには、Takosumi Accounts でログインしてください。",
     en: "Sign in with Takosumi Accounts to share a repository.",
+  },
+  signInAgainToPublish: {
+    ja: "もう一度ログインしてください。まだ何も送信されていません。入力した内容は、ログインした後も残ります。",
+    en: "Sign in again. Nothing has been sent yet, and what you entered will still be here.",
+  },
+  signInAgainToManage: {
+    ja: "もう一度ログインしてください。",
+    en: "Sign in again.",
   },
   signInToManage: {
     ja: "共有したリポジトリを管理するには、Takosumi Accounts でログインしてください。",

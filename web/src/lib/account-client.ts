@@ -19,14 +19,30 @@ export async function fetchAccountConfig(): Promise<{
   }
 }
 
-export async function fetchMe(): Promise<Me | null> {
+/** `confirm`: a page of the account goes through the sign-in service first. */
+export type Account =
+  | { readonly state: "in"; readonly me: Me; readonly confirm: boolean }
+  | { readonly state: "out"; readonly confirm: boolean }
+  | { readonly state: "unknown" };
+
+export async function fetchAccount(): Promise<Account> {
   try {
     const res = await fetch("/account/me", { credentials: "same-origin" });
-    if (res.status === 401) return null;
-    if (!res.ok) return null;
-    return ((await res.json()) as { publisher: Me }).publisher;
+    const body = (await res.json()) as {
+      publisher?: Me;
+      confirm?: boolean;
+      error?: { details?: { confirm?: boolean } };
+    };
+    if (res.status === 401)
+      return { state: "out", confirm: body.error?.details?.confirm === true };
+    if (!res.ok || !body.publisher) return { state: "unknown" };
+    return {
+      state: "in",
+      me: body.publisher,
+      confirm: body.confirm === true,
+    };
   } catch {
-    return null;
+    return { state: "unknown" };
   }
 }
 
@@ -56,15 +72,23 @@ export async function setHandle(
   return { ok: false, message: body?.error?.message ?? `error ${res.status}` };
 }
 
-export async function logout(): Promise<boolean> {
+/**
+ * End the session of this Store. Null when that failed. `signOutUrl` is the page
+ * that ends the sign-in itself, or null when the sign-in service offers none.
+ */
+export async function logout(): Promise<{
+  readonly signOutUrl: string | null;
+} | null> {
   try {
     const res = await fetch("/account/logout", {
       method: "POST",
       credentials: "same-origin",
     });
-    return res.ok;
+    if (!res.ok) return null;
+    const body = (await res.json()) as { signOutUrl?: string | null };
+    return { signOutUrl: body.signOutUrl ?? null };
   } catch {
-    return false;
+    return null;
   }
 }
 

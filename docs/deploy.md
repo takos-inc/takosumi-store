@@ -29,6 +29,15 @@ bunx wrangler secret put SESSION_HASH_SALT --config "$STORE_WRANGLER_CONFIG"
 - A rejected target or build failure happens before Wrangler deployment starts. If Wrangler cannot be started, nothing was sent to Wrangler. If a started Wrangler deployment exits nonzero or is interrupted, its result is indeterminate because an upload may already have succeeded. Check the configured target and the deployed Worker Version before retrying. The wrapper does not retry or automatically roll back.
 - Publishing stays disabled unless `SESSION_HASH_SALT`, `TAKOSUMI_ACCOUNTS_ISSUER_URL`, and `TAKOSUMI_ACCOUNTS_CLIENT_ID` are set.
 
+### Publisher sessions
+
+The issuer can sign a browser out without telling the Store, so the Store asks it again:
+
+- The publish and manage pages go through the issuer when it last confirmed the session more than 5 minutes ago. The publisher sees no prompt while the issuer still knows the browser. Public pages never do this, and keep working while the issuer is down.
+- After 30 minutes without a confirmation, every publishing, account and moderation request answers `401` until the publisher goes through the issuer again. What they typed into the publish form is kept in the tab for the same publisher.
+- A session ends 7 days after its last confirmation and at most 30 days after it began. One confirmation writes one D1 row, plus one KV write and one KV delete for the sign-in state.
+- "Sign out" ends the session here, then opens `<issuer>/sign-out?return=<store origin>`, which ends the sign-in itself. Deploy an issuer with that page first. If the issuer does not answer `200` there, the publisher stays in the Store, which says that they may still be signed in to the issuer.
+
 ## Consuming the Store
 
 Takosumi and Takos clients read the CORS-open [TCS 2.0 read API](./SPEC-v2.md) directly. The [TCS 1.0 contract](./SPEC.md) remains only for the `/tcs/v1` compatibility adapter.
