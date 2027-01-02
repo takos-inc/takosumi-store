@@ -408,8 +408,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-office",
     git: "https://github.com/takos-inc/takos-office.git",
     path: "deploy/takoform-edge-v2",
-    ref: "c528127c39b99775d4a312dbdd8aa6dbd0abe017",
-    releaseTag: "v0.3.8",
+    ref: "ff8e00f5af333dcaa5d65346d25a2169ffadd8a3",
+    releaseTag: "v0.3.9",
     availability: "visible",
     display: {
       kind: "worker",
@@ -431,8 +431,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-storage",
     git: "https://github.com/takos-inc/takos-storage.git",
     path: "deploy/takoform-edge-v2",
-    ref: "a3c2155feb8c0acf888acc6f2ce45fc2f64faf6a",
-    releaseTag: "v0.3.5",
+    ref: "3a97d2f2b739d457649f08ea57439a3a22c09b91",
+    releaseTag: "v0.3.7",
     availability: "visible",
     display: {
       kind: "storage",
@@ -1105,8 +1105,8 @@ export const OFFICIAL_SOURCES: readonly OfficialSource[] = [
     slug: "takos-git",
     git: "https://github.com/takos-inc/takos-git.git",
     path: "deploy/takoform-edge-v2",
-    ref: "543dcef8463fddc20fedb2c7046ffc2c7ba4c7f2",
-    releaseTag: "v0.8.0",
+    ref: "6b3edfe01432496260e7fb634a169261093d90c7",
+    releaseTag: "v0.8.1",
     availability: "visible",
     display: {
       kind: "storage",
