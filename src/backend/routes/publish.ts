@@ -22,6 +22,7 @@ import {
   getListingRow,
   hardDeleteOwnerListing,
   hideOwnerListing,
+  isHiddenListingStatus,
   isModeratedListingStatus,
   listOwnedListings,
   listOwnedListingsV2,
@@ -35,6 +36,7 @@ import {
 } from "../db/listings-store.ts";
 import { normalizeSlug, slugIsValid } from "../lib/slug.ts";
 import type { StoreDb } from "../db/client.ts";
+import type { ListingRow } from "../db/schema.ts";
 
 const DEFAULT_MAX_LISTINGS_PER_SCOPE = 10;
 
@@ -58,6 +60,35 @@ async function uniqueSlug(
     if (!(await slugTakenInScope(db, scope, candidate))) return candidate;
   }
   return `${base}-${Date.now()}`;
+}
+
+/**
+ * Gate a route on the signed-in owner of the listing in its path. Somebody
+ * else's hidden listing answers exactly like a missing one, as it does on every
+ * public surface. A listing that everybody can read answers 403.
+ */
+async function requireOwnedListing(
+  c: TcsContext,
+  db: StoreDb,
+): Promise<
+  | { ok: true; id: string; row: ListingRow & { publisherId: string } }
+  | { ok: false; response: Response }
+> {
+  const auth = await requirePublisher(c, db);
+  if (!auth.ok) return auth;
+  const publisherId = auth.publisher.id;
+  const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
+  const row = await getListingRow(db, id);
+  if (row?.publisherId === publisherId) {
+    return { ok: true, id, row: { ...row, publisherId } };
+  }
+  return {
+    ok: false,
+    response:
+      !row || isHiddenListingStatus(row.status)
+        ? jsonError(c, 404, "not_found", "no such listing")
+        : jsonError(c, 403, "permission_denied", "not your listing"),
+  };
 }
 
 type IconRehoster = typeof rehostListingIcon;
@@ -301,14 +332,9 @@ export function createPublishRoutes(
 
   app.patch("/publish/v2/listings/:scope/:slug", async (c: TcsContext) => {
     const db = resolveDb(c);
-    const auth = await requirePublisher(c, db);
-    if (!auth.ok) return auth.response;
-    const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
-    const row = await getListingRow(db, id);
-    if (!row) return jsonError(c, 404, "not_found", "no such listing");
-    if (row.publisherId !== auth.publisher.id) {
-      return jsonError(c, 403, "permission_denied", "not your listing");
-    }
+    const owned = await requireOwnedListing(c, db);
+    if (!owned.ok) return owned.response;
+    const { id, row } = owned;
     if (isModeratedListingStatus(row.status)) {
       return jsonError(
         c,
@@ -398,14 +424,9 @@ export function createPublishRoutes(
 
   app.delete("/publish/v2/listings/:scope/:slug", async (c: TcsContext) => {
     const db = resolveDb(c);
-    const auth = await requirePublisher(c, db);
-    if (!auth.ok) return auth.response;
-    const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
-    const row = await getListingRow(db, id);
-    if (!row) return jsonError(c, 404, "not_found", "no such listing");
-    if (row.publisherId !== auth.publisher.id) {
-      return jsonError(c, 403, "permission_denied", "not your listing");
-    }
+    const owned = await requireOwnedListing(c, db);
+    if (!owned.ok) return owned.response;
+    const { id, row } = owned;
     if (c.req.query("hard") === "true") {
       const outcome = await hardDeleteOwnerListing(db, id, row.publisherId);
       if (outcome === "moderated") {
@@ -449,14 +470,9 @@ export function createPublishRoutes(
     "/publish/v2/listings/:scope/:slug/status",
     async (c: TcsContext) => {
       const db = resolveDb(c);
-      const auth = await requirePublisher(c, db);
-      if (!auth.ok) return auth.response;
-      const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
-      const row = await getListingRow(db, id);
-      if (!row) return jsonError(c, 404, "not_found", "no such listing");
-      if (row.publisherId !== auth.publisher.id) {
-        return jsonError(c, 403, "permission_denied", "not your listing");
-      }
+      const owned = await requireOwnedListing(c, db);
+      if (!owned.ok) return owned.response;
+      const { id, row } = owned;
       const body = (await c.req.json().catch(() => null)) as {
         status?: unknown;
       } | null;
@@ -619,14 +635,9 @@ export function createPublishRoutes(
 
   app.patch("/publish/listings/:scope/:slug", async (c: TcsContext) => {
     const db = resolveDb(c);
-    const auth = await requirePublisher(c, db);
-    if (!auth.ok) return auth.response;
-    const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
-    const row = await getListingRow(db, id);
-    if (!row) return jsonError(c, 404, "not_found", "no such listing");
-    if (row.publisherId !== auth.publisher.id) {
-      return jsonError(c, 403, "permission_denied", "not your listing");
-    }
+    const owned = await requireOwnedListing(c, db);
+    if (!owned.ok) return owned.response;
+    const { id, row } = owned;
     if (isModeratedListingStatus(row.status)) {
       return jsonError(
         c,
@@ -721,14 +732,9 @@ export function createPublishRoutes(
 
   app.delete("/publish/listings/:scope/:slug", async (c: TcsContext) => {
     const db = resolveDb(c);
-    const auth = await requirePublisher(c, db);
-    if (!auth.ok) return auth.response;
-    const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
-    const row = await getListingRow(db, id);
-    if (!row) return jsonError(c, 404, "not_found", "no such listing");
-    if (row.publisherId !== auth.publisher.id) {
-      return jsonError(c, 403, "permission_denied", "not your listing");
-    }
+    const owned = await requireOwnedListing(c, db);
+    if (!owned.ok) return owned.response;
+    const { id, row } = owned;
     if (c.req.query("hard") === "true") {
       const outcome = await hardDeleteOwnerListing(db, id, row.publisherId);
       if (outcome === "moderated") {
@@ -772,14 +778,9 @@ export function createPublishRoutes(
   // deleting it — the "unpublish / republish" registry control.
   app.post("/publish/listings/:scope/:slug/status", async (c: TcsContext) => {
     const db = resolveDb(c);
-    const auth = await requirePublisher(c, db);
-    if (!auth.ok) return auth.response;
-    const id = `${c.req.param("scope")}/${c.req.param("slug")}`;
-    const row = await getListingRow(db, id);
-    if (!row) return jsonError(c, 404, "not_found", "no such listing");
-    if (row.publisherId !== auth.publisher.id) {
-      return jsonError(c, 403, "permission_denied", "not your listing");
-    }
+    const owned = await requireOwnedListing(c, db);
+    if (!owned.ok) return owned.response;
+    const { id, row } = owned;
     const body = (await c.req.json().catch(() => null)) as {
       status?: unknown;
     } | null;
